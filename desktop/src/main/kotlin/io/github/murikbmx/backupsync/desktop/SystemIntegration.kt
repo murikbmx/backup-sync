@@ -73,13 +73,13 @@ object SystemIntegration {
     /**
      * Placeholders ("<name>.cloud") open the small window of the app; the right-click menu gets its actions.
      * Windows: a file type of the user (HKCU) that hides the ".cloud" ending, plus "Backup Sync…" and
-     * "Free up space" on downloaded files in the other systems' subfolders. Linux: a MIME type, the app as
+     * "Free up space" on the files of the subfolders. Linux: a MIME type, the app as
      * its handler, and menu entries for Dolphin, Nemo and Nautilus. Done again on every start, so that the
      * entries follow the installed app and the folder.
      */
-    fun registerCloudFiles(folder: File, others: List<String>) {
+    fun registerCloudFiles(folder: File, subfolders: List<String>) {
         val exe = launcher ?: return
-        if (isWindows) registerWindows(exe, folder, others) else registerLinux(exe)
+        if (isWindows) registerWindows(exe, folder, subfolders) else registerLinux(exe)
     }
 
     /** A .reg file is imported in one go: quotes in the commands pass through intact */
@@ -101,7 +101,7 @@ object SystemIntegration {
         }
     }
 
-    private fun registerWindows(exe: String, folder: File, others: List<String>) {
+    private fun registerWindows(exe: String, folder: File, subfolders: List<String>) {
         val classes = "HKEY_CURRENT_USER\\Software\\Classes"
         val type = "$classes\\BackupSync.Cloud"
         val icon = "\"$exe\",0"
@@ -119,8 +119,8 @@ object SystemIntegration {
             e += Triple("$type\\shell\\$verb", "Icon", icon)
             e += Triple("$type\\shell\\$verb\\command", null, cmd(verb))
         }
-        // downloaded files of the other systems: only in their subfolders
-        val where = others.joinToString(" OR ") { "System.ItemFolderPathDisplay:~<\"${File(folder, it).absolutePath}\"" }
+        // downloaded files: only in the subfolders of the backup folder
+        val where = subfolders.joinToString(" OR ") { "System.ItemFolderPathDisplay:~<\"${File(folder, it).absolutePath}\"" }
         for ((verb, label, action) in listOf(Triple("BackupSync.Menu", "cloud_menu_more", "open"), Triple("BackupSync.Free", "cloud_free_up", "free"))) {
             val key = "$classes\\*\\shell\\$verb"
             e += Triple(key, "MUIVerb", s(label))

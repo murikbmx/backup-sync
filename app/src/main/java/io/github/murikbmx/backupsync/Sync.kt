@@ -160,7 +160,7 @@ object Sync {
         }
     }
 
-    fun freeUp(context: Context, path: String) = engine(context).freeUp(path)
+    fun freeUp(context: Context, path: String) = engine(context).freeUp(storage(Prefs(context)), path)
 
     /** Deletes a file of a computer from the storage and from the phone */
     fun delete(context: Context, path: String) =

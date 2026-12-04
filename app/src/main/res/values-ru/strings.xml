@@ -82,7 +82,7 @@
         <item quantity="many">Пропущено %d контактов: уже есть на телефоне</item>
         <item quantity="other">Пропущено %d контакта: уже есть на телефоне</item>
     </plurals>
-    <string name="folders_hint">Всё, что кладёте в %1$s, сразу уходит в облако. Файлы других систем лежат в их подпапках пустышками (.cloud) и места не занимают: тапните по пустышке, чтобы скачать, поделиться, удалить или посмотреть информацию.</string>
+    <string name="folders_hint">Всё, что кладёте в %1$s, сразу уходит в облако. То, что есть только в облаке (файлы других систем или удалённые здесь), лежит в подпапках пустышками (.cloud) и места не занимает: тапните, чтобы скачать, поделиться, удалить или посмотреть информацию.</string>
     <string name="storage">Хранилище</string>
     <string name="storage_github">GitHub</string>
     <string name="storage_mega">MEGA</string>
@@ -132,4 +132,8 @@
     <string name="keep_text">Положить копию в %s? Она сразу уйдёт в облако.</string>
     <string name="keep">Положить в папку</string>
     <string name="keep_done">Добавлен в папку: %s</string>
+    <string name="cloud_bad_name">%1$s не показан: эта система не разрешает %2$s в именах файлов</string>
+    <string name="cloud_bad_end">точку или пробел в конце</string>
+    <string name="cloud_skipped">Не удалось показать %1$s: %2$s</string>
+    <string name="cloud_not_synced">%s отличается от копии в облаке: дождитесь отправки (или скачайте заново), потом освобождайте место</string>
 </resources>

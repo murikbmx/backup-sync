@@ -180,7 +180,7 @@ object AppState {
 
     fun fetch(path: String): File = engine().fetch(storage(), Config.password, path)
 
-    fun freeUp(path: String) = engine().freeUp(path)
+    fun freeUp(path: String) = engine().freeUp(storage(), path)
 
     fun delete(path: String) = engine().delete(storage(), path, "Deleted on $host: $path")
 
@@ -332,7 +332,7 @@ fun main(args: Array<String>) {
     if (CloudWindow.handle(args)) return
     AutoSync.restart()
     Thread {
-        runCatching { SystemIntegration.registerCloudFiles(Config.folder, SyncEngine.PLATFORMS - AppState.platform) }
+        runCatching { SystemIntegration.registerCloudFiles(Config.folder, SyncEngine.PLATFORMS) }
     }.start()
     if (SystemIntegration.isWindows) {
         Thread {
@@ -452,7 +452,7 @@ private fun App() {
             Config.folder = chooser.selectedFile
             AutoSync.restart()
             scope.launch(Dispatchers.IO) {
-                runCatching { SystemIntegration.registerCloudFiles(chooser.selectedFile, SyncEngine.PLATFORMS - AppState.platform) }
+                runCatching { SystemIntegration.registerCloudFiles(chooser.selectedFile, SyncEngine.PLATFORMS) }
             }
             if (explorer) {
                 scope.launch(Dispatchers.IO) { SystemIntegration.addToExplorer(chooser.selectedFile)?.let { AppState.add(it) } }

@@ -36,7 +36,7 @@ class SyncEngine(
         val d = dir
         if (!d.isDirectory) return emptyMap()
         return d.walkTopDown()
-            .filter { it.isFile && !it.name.endsWith(".part") }
+            .filter { it.isFile && !it.name.endsWith(".part") && !isPlaceholder(it) }
             .associateBy { "$platform/" + it.relativeTo(d).invariantSeparatorsPath }
     }
 
@@ -158,9 +158,12 @@ class SyncEngine(
         return n
     }
 
-    // -------------------- the other systems' files: placeholders --------------------
+    // -------------------- placeholders: files that are only in the storage --------------------
 
-    /** A file of another system in the storage; [path] is the plain one ("Windows/Documents/a.txt") */
+    /**
+     * A file in the storage; [path] is the plain one ("Windows/Documents/a.txt"). Files of every subfolder:
+     * those of the own one that are not on the device (a new device, a file deleted here) are shown too.
+     */
     class CloudFile(val path: String, val stored: String, internal val remote: Storage.Remote, val encrypted: Boolean) {
         val name: String get() = path.substringAfterLast('/')
         val platform: String get() = path.substringBefore('/')
@@ -168,13 +171,11 @@ class SyncEngine(
         val size: Long get() = if (remote.size < 0) -1 else if (encrypted) maxOf(0, remote.size - Crypto.OVERHEAD) else remote.size
     }
 
-    private val others get() = PLATFORMS - platform
-
     private fun cloudFiles(remote: Map<String, Storage.Remote>): Map<String, CloudFile> {
         val encryptedBackup = remote.containsKey(Crypto.META_FILE)
         val out = HashMap<String, CloudFile>()
         for ((stored, r) in remote) {
-            if ('/' !in stored || stored.substringBefore('/') !in others) continue
+            if ('/' !in stored || stored.substringBefore('/') !in PLATFORMS) continue
             val encrypted = encryptedBackup && stored.endsWith(Crypto.SUFFIX)
             val path = if (encrypted) stored.removeSuffix(Crypto.SUFFIX) else stored
             if (path.endsWith(".part") || path.endsWith(PLACEHOLDER)) continue
@@ -185,24 +186,27 @@ class SyncEngine(
 
     private fun placeholderOf(path: String) = File(root, path + PLACEHOLDER)
 
-    /**
-     * The path in the backup ("Windows/a.txt") of a placeholder or a downloaded file of another system,
-     * null for any other file
-     */
+    /** The path in the backup ("Windows/a.txt") of a file in the backup folder or of its placeholder; null outside */
     fun cloudPath(file: File): String? {
         val rootPath = root.canonicalFile.toPath()
         val f = file.canonicalFile.toPath()
         if (!f.startsWith(rootPath)) return null
         val rel = rootPath.relativize(f).toString().replace(File.separatorChar, '/').removeSuffix(PLACEHOLDER)
-        if ('/' !in rel || rel.substringBefore('/') !in others) return null
+        if ('/' !in rel || rel.substringBefore('/') !in PLATFORMS) return null
         return rel
     }
 
     fun isPlaceholder(file: File) = file.name.endsWith(PLACEHOLDER) && file.isFile && file.length() == 0L
 
+    private fun reportOnce(path: String, text: String) {
+        if (reported.add(path)) log(text)
+    }
+
     /**
-     * Shows the files of the other systems: a 0-byte "<name>.cloud" for every file that is only in the storage,
-     * removes placeholders of files gone from it, and updates downloaded files that changed there.
+     * Shows what is only in the storage: a 0-byte "<name>.cloud" for every such file, of the other systems
+     * and of the own subfolder; removes placeholders of files gone from the storage; updates downloaded files
+     * of the other systems that changed there (the own ones are uploaded from here instead).
+     * A file that fails (a name this system does not allow, a download error) is skipped, not the rest.
      * Returns the number of files that changed on the device.
      */
     fun refresh(storage: Storage, password: String): Int = synchronized(LOCK) {
@@ -214,26 +218,38 @@ class SyncEngine(
         val rootPath = root.canonicalPath + File.separator
         var n = 0
         for ((path, cf) in cloud) {
-            val real = File(root, path)
-            if (!real.canonicalPath.startsWith(rootPath)) continue
-            val ph = placeholderOf(path)
-            if (real.isFile) {
-                if (ph.isFile) ph.delete()
-                val changed = if (cf.encrypted) state.remote(path) != cf.remote.sha else GitHub.blobSha(real) != cf.remote.sha
-                if (!changed) continue
-                if (cf.encrypted) {
-                    if (password.isEmpty()) continue
-                    key = key ?: Crypto.key(password, storage.read(remote[Crypto.META_FILE]!!).decodeToString())
+            val bad = badName(path)
+            if (bad != null) {
+                reportOnce(path, t("cloud_bad_name", path, bad))
+                continue
+            }
+            try {
+                val real = File(root, path)
+                if (!real.canonicalPath.startsWith(rootPath)) continue
+                val ph = placeholderOf(path)
+                if (real.isFile) {
+                    if (ph.isFile) ph.delete()
+                    if (cf.platform == platform) continue // the device has it: uploads keep the storage up to date
+                    val changed = if (cf.encrypted) state.remote(path) != cf.remote.sha else GitHub.blobSha(real) != cf.remote.sha
+                    if (!changed) continue
+                    if (cf.encrypted) {
+                        if (password.isEmpty()) continue
+                        key = key ?: Crypto.key(password, storage.read(remote[Crypto.META_FILE]!!).decodeToString())
+                    }
+                    fetch(storage, cf, key, real, state)
+                    n++
+                } else if (!ph.exists()) {
+                    ph.parentFile?.mkdirs()
+                    if (!ph.createNewFile()) throw IOException(t("cant_write", ph.path))
+                    n++
                 }
-                fetch(storage, cf, key, real, state)
-                n++
-            } else if (!ph.exists()) {
-                ph.parentFile?.mkdirs()
-                ph.createNewFile()
-                n++
+            } catch (e: WrongPasswordException) {
+                throw e
+            } catch (e: Exception) {
+                reportOnce(path, t("cloud_skipped", path, e.message ?: e.javaClass.simpleName))
             }
         }
-        for (p in others) {
+        for (p in PLATFORMS) {
             File(root, p).walkTopDown().filter { isPlaceholder(it) }.forEach { ph ->
                 val path = cloudPath(ph)
                 if (path == null || path !in cloud) { ph.delete(); n++ }
@@ -241,6 +257,21 @@ class SyncEngine(
         }
         state.save()
         return n
+    }
+
+    /**
+     * Why this system cannot have a file of that path, or null. Windows does not allow some characters,
+     * names such as CON or NUL, and names ending with a dot or a space; a ':' would even write into
+     * a hidden stream of another file.
+     */
+    private fun badName(path: String): String? {
+        if (File.separatorChar != '\\') return null
+        for (seg in path.split('/')) {
+            seg.firstOrNull { it in "<>:\"|?*\\" || it.code < 32 }?.let { return "'$it'" }
+            if (seg.endsWith('.') || seg.endsWith(' ')) return t("cloud_bad_end")
+            if (seg.substringBefore('.').uppercase() in RESERVED) return seg.substringBefore('.')
+        }
+        return null
     }
 
     private fun fetch(storage: Storage, cf: CloudFile, key: Crypto.Key?, target: File, state: State) {
@@ -254,10 +285,11 @@ class SyncEngine(
     /** The file in the storage; null if it is no longer there */
     fun info(storage: Storage, path: String): CloudFile? = cloudFiles(storage.list())[path]
 
-    /** Downloads a file of another system in place of its placeholder. Returns the downloaded file. */
+    /** Downloads a file in place of its placeholder. Returns the downloaded file. */
     fun fetch(storage: Storage, password: String, path: String): File = synchronized(LOCK) {
         val remote = storage.list()
         val cf = cloudFiles(remote)[path] ?: throw IOException(t("cloud_gone", path))
+        badName(path)?.let { throw IOException(t("cloud_bad_name", path, it)) }
         val key = if (cf.encrypted) {
             if (password.isEmpty()) throw WrongPasswordException()
             Crypto.key(password, storage.read(remote[Crypto.META_FILE]!!).decodeToString())
@@ -270,9 +302,20 @@ class SyncEngine(
         return real
     }
 
-    /** Turns a downloaded file of another system back into a placeholder; it stays in the storage */
-    fun freeUp(path: String) = synchronized(LOCK) {
+    /**
+     * Turns a downloaded file back into a placeholder; it stays in the storage. Refused if the file
+     * differs from the stored one (changed here and not uploaded yet, or changed there): nothing is lost.
+     */
+    fun freeUp(storage: Storage, path: String) = synchronized(LOCK) {
         val real = File(root, path)
+        val cf = cloudFiles(storage.list())[path] ?: throw IOException(t("cloud_gone", path))
+        if (real.isFile) {
+            val local = GitHub.blobSha(real)
+            val state = State(stateDir, storage.stateName)
+            val same = if (cf.encrypted) state.plain(path) == local && state.remote(path) == cf.remote.sha
+            else local == cf.remote.sha
+            if (!same) throw IOException(t("cloud_not_synced", path))
+        }
         val ph = placeholderOf(path)
         ph.parentFile?.mkdirs()
         ph.createNewFile()
@@ -280,7 +323,7 @@ class SyncEngine(
         log("☁ $path")
     }
 
-    /** Deletes a file of another system from the storage and from the device */
+    /** Deletes a file from the storage and from the device */
     fun delete(storage: Storage, path: String, message: String) = synchronized(LOCK) {
         val cf = cloudFiles(storage.list())[path]
         if (cf != null) {
@@ -312,6 +355,9 @@ class SyncEngine(
     companion object {
         /** Ending of a placeholder: a 0-byte file standing for a file of another system that is only in the storage */
         const val PLACEHOLDER = ".cloud"
+        /** Paths that could not be shown, reported once each while the app runs (not on every check) */
+        private val reported = HashSet<String>()
+        private val RESERVED = setOf("CON", "PRN", "AUX", "NUL") + (1..9).flatMap { listOf("COM$it", "LPT$it") }
         const val MAX_FILE = 50L * 1024 * 1024
         val PLATFORMS = listOf("Android", "Windows", "Linux")
         private val LOCK = Any()

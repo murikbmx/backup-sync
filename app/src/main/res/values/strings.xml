@@ -79,7 +79,7 @@
         <item quantity="one">%d contact already on the phone is skipped</item>
         <item quantity="other">%d contacts already on the phone are skipped</item>
     </plurals>
-    <string name="folders_hint">Whatever you put into %1$s goes to the cloud right away. Files of your other systems lie in their subfolders as empty placeholders (.cloud) and take no space: tap one to download, share, delete it or see its info.</string>
+    <string name="folders_hint">Whatever you put into %1$s goes to the cloud right away. What is only in the cloud (files of your other systems, or ones deleted here) lies in the subfolders as empty placeholders (.cloud) that take no space: tap one to download, share, delete it or see its info.</string>
     <string name="storage">Storage</string>
     <string name="storage_github">GitHub</string>
     <string name="storage_mega">MEGA</string>
@@ -129,4 +129,8 @@
     <string name="keep_text">Put a copy into %s? It goes to the cloud right away.</string>
     <string name="keep">Put into the folder</string>
     <string name="keep_done">Added to the folder: %s</string>
+    <string name="cloud_bad_name">%1$s is not shown: this system does not allow %2$s in file names</string>
+    <string name="cloud_bad_end">a dot or a space at the end</string>
+    <string name="cloud_skipped">Could not show %1$s: %2$s</string>
+    <string name="cloud_not_synced">%s differs from the copy in the cloud: wait until it is uploaded (or download it again), then free up space</string>
 </resources>
