@@ -1,5 +1,6 @@
 package io.github.murikbmx.backupsync
 
+import io.github.murikbmx.backupsync.core.WrongPasswordException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -86,7 +87,8 @@ class SyncService : Service() {
         observers.clear()
         if (!Sync.hasFilesAccess()) return
         Sync.prepareFolder()
-        val dirs = Sync.dir.walkTopDown().filter { it.isDirectory }.toList()
+        // only the own subfolder: files that an import writes into the others are not uploaded
+        val dirs = Sync.ownDir.walkTopDown().filter { it.isDirectory }.toList()
         for (d in dirs) {
             val o = object : FileObserver(d, CLOSE_WRITE or MOVED_TO or CREATE or DELETE_SELF) {
                 override fun onEvent(event: Int, path: String?) {

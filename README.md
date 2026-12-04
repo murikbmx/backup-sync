@@ -1,24 +1,37 @@
 # Backup Sync
 
-Android app (no root, English and Russian UI) that keeps a backup folder in sync with a private GitHub repo.
+Keeps a backup folder in sync with a private GitHub repo. Android (no root), Linux and Windows; English and Russian UI.
 
-- Creates the folder `BackupSync` in the root of the phone storage (`/storage/emulated/0/BackupSync`).
-  Put any files there: settings exports of Morphe-patched apps (YouTube, Gboard, Poweramp Equalizer, ...), anything else.
-- **Export** uploads new and changed files to the repo as one commit (files deleted on the phone stay in the repo and in its history).
-- **Import** downloads files that are missing or differ on the phone; other local files are kept.
-- **Contacts**: on export they are saved, with full size photos (720px, as LineageOS Contacts does), into `BackupSync/contacts.vcf`; "Restore contacts" hands that file to the Contacts app.
-- **Password** (optional): files are encrypted on the phone with AES-256-GCM (key from PBKDF2) and stored as `*.enc`;
-  the salt and a password check live in `.backupsync.json`. Import asks for the password. A lost password can't be recovered.
-- **Auto sync** (optional): a foreground service uploads right after a file appears or changes (15 s later, plus a full
-  check every hour; new or edited contacts too), or every 15 min … 24 h. It starts again after a reboot.
+- The folder `BackupSync` has a subfolder per system: `Android`, `Windows`, `Linux` (all three on every device,
+  and the same in the repo). On Android it is `/storage/emulated/0/BackupSync`, on a computer `~/BackupSync`
+  (can be changed).
+- Put the settings exports of your apps (Morphe-patched YouTube, Gboard, Poweramp Equalizer, ...) or any other files
+  into the subfolder of the device's own system.
+- **Export** uploads new and changed files of the own subfolder as one commit (files deleted locally stay in the repo
+  and in its history).
+- **Import** downloads all three subfolders: what is missing or differs; other local files are kept.
+- **Contacts** (Android): on export they are saved, with full size photos (720px, as LineageOS Contacts does), into
+  `BackupSync/Android/contacts.vcf`. "Restore contacts" skips the ones already on the phone and hands the rest
+  to the Contacts app.
+- **Password** (optional): files are encrypted on the device with AES-256-GCM (key from PBKDF2) and stored as `*.enc`;
+  the salt and a password check live in `.backupsync.json`. Import asks for the password. A lost password can't be
+  recovered. All devices use the same password.
+- **Auto sync** (optional): uploads right after a file of the own subfolder appears or changes (and, on Android,
+  a contact), or every 15 min … 24 h. Android: a foreground service, started again after a reboot.
+  Desktop: while the app runs; closing the window keeps it in the tray.
 - Files up to 50 MB.
 
 ## Setup
 1. A private repo for the backups with at least one commit (e.g. a README).
 2. A fine-grained token: https://github.com/settings/personal-access-tokens/new —
    repository access: only that repo, permission **Contents: Read and write**.
-3. In the app: allow all files access, enter `user/repo` and the token.
+3. In the app: (Android) allow all files access; enter `user/repo` and the token.
+
+## Downloads
+[Releases](../../releases/latest): `.apk` (Android), `.deb` / `.rpm` (Linux), `.msi` (Windows).
+The desktop installers bring their own Java.
 
 ## Build
-GitHub Actions builds every push to `main` and publishes the signed apk as a release.
-Signing uses the `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEYSTORE_ALIAS` secrets (BKS keystore, same as morphe-module).
+GitHub Actions builds every push to `main`: the Android apk (signed with the `KEYSTORE_*` secrets, BKS keystore,
+same as morphe-module) and the desktop installers (Compose Multiplatform, `:desktop:packageDeb/Rpm/Msi`).
+`:core` holds the GitHub API, the encryption and the folder sync shared by both apps.

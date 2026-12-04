@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "BackupSync"
-include(":app")
+include(":core", ":app", ":desktop")

@@ -10,8 +10,9 @@ import android.os.Looper
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
-import org.json.JSONObject
+import io.github.murikbmx.backupsync.core.SyncEngine
 import java.io.File
+import io.github.murikbmx.backupsync.core.GitHubException
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -66,49 +67,38 @@ object SyncLog {
 object Sync {
     const val FOLDER = "BackupSync"
 
-    /** The backup folder in the root of the shared storage */
+    const val PLATFORM = "Android"
+
+    /** The backup folder in the root of the shared storage, with the Android, Windows and Linux subfolders */
     val dir: File get() = File(Environment.getExternalStorageDirectory(), FOLDER)
 
-    private val lock = Any()
+    /** The subfolder the phone uploads: exports of the apps go here */
+    val ownDir: File get() = File(dir, PLATFORM)
 
     fun hasFilesAccess() = Environment.isExternalStorageManager()
 
+    private fun engine(context: Context? = null) =
+        SyncEngine(dir, PLATFORM, context?.filesDir ?: File(dir, ".state")) { SyncLog.add(it) }
+
     fun prepareFolder() {
         dir.mkdirs()
+        engine().prepare()
         // the first version used "Backups": remove it if it was left empty
         val old = File(Environment.getExternalStorageDirectory(), "Backups")
         if (old.isDirectory && old.listFiles().isNullOrEmpty()) old.delete()
     }
 
-    fun localFiles(): Map<String, File> {
-        val d = dir
-        return d.walkTopDown()
-            .filter { it.isFile && !it.name.endsWith(".part") }
-            .associateBy { it.relativeTo(d).invariantSeparatorsPath }
-    }
+    fun localFiles(): Map<String, File> = engine().localFiles()
+
+    private fun settings(prefs: Prefs) = SyncEngine.Settings(prefs.token, prefs.repo, prefs.password)
 
     private fun now(): String = SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date())
-
-    /**
-     * What was last synced, per local path: hash of the plain file and blob sha of its encrypted copy in the repo.
-     * Encrypted copies differ on every upload (random IV), so plain hashes are compared through this.
-     */
-    private class State(context: Context, repo: String) {
-        private val file = File(context.filesDir, "state-" + repo.replace('/', '_') + ".json")
-        private val json = runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() }
-        fun plain(path: String): String? = json.optJSONObject(path)?.optString("plain")
-        fun remote(path: String): String? = json.optJSONObject(path)?.optString("remote")
-        fun put(path: String, plain: String, remote: String) {
-            json.put(path, JSONObject().put("plain", plain).put("remote", remote))
-        }
-        fun save() = file.writeText(json.toString())
-    }
 
     private fun contactsAllowed(context: Context) =
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
-    /** Uploads new and changed files. Files deleted on the phone stay in the repo. Returns the number uploaded. */
-    fun upload(context: Context, auto: Boolean = false): Int = synchronized(lock) {
+    /** Saves the contacts, then uploads new and changed files. Returns the number uploaded. */
+    fun upload(context: Context, auto: Boolean = false): Int {
         val prefs = Prefs(context)
         if (!prefs.configured) throw GitHubException(str(R.string.no_repo))
         if (!hasFilesAccess()) throw IOException(str(R.string.no_files_access))
@@ -116,128 +106,35 @@ object Sync {
         try {
             prepareFolder()
             if (prefs.withContacts && contactsAllowed(context)) {
-                val n = Contacts.export(context, File(dir, Contacts.FILE_NAME))
+                val n = Contacts.export(context, File(ownDir, Contacts.FILE_NAME))
                 if (!auto) SyncLog.add(str(R.string.contacts_saved, n))
             }
-            val local = localFiles()
-            if (local.isEmpty()) {
-                if (!auto) SyncLog.add(str(R.string.folder_empty, FOLDER))
+            if (localFiles().isEmpty()) {
+                if (!auto) SyncLog.add(str(R.string.folder_empty, "$FOLDER/$PLATFORM"))
                 return 0
             }
-            val gh = GitHub(prefs.token, prefs.repo)
-            val head = gh.head()
-            val remote = gh.files(head)
-            val entries = ArrayList<GitHub.Entry>()
-            val password = prefs.password
-
-            if (password.isEmpty()) {
-                for ((path, file) in local) {
-                    if (remote[path] == GitHub.blobSha(file)) continue
-                    if (tooBig(path, file)) continue
-                    SyncLog.add("↑ $path")
-                    entries += GitHub.Entry(path, gh.createBlob(file.readBytes()))
-                }
-            } else {
-                val metaSha = remote[Crypto.META_FILE]
-                val key = if (metaSha != null) {
-                    // the password must be the one the repo was encrypted with
-                    Crypto.key(password, gh.blob(metaSha).decodeToString())
-                } else {
-                    Crypto.newKey(password).also {
-                        entries += GitHub.Entry(Crypto.META_FILE, gh.createBlob(it.meta.toString(2).toByteArray()))
-                    }
-                }
-                val state = State(context, prefs.repo)
-                val done = ArrayList<Triple<String, String, String>>()
-                for ((path, file) in local) {
-                    val plain = GitHub.blobSha(file)
-                    val remotePath = path + Crypto.SUFFIX
-                    if (state.plain(path) == plain && remote[remotePath] != null && remote[remotePath] == state.remote(path)) continue
-                    if (tooBig(path, file)) continue
-                    SyncLog.add("↑ $path 🔒")
-                    val sha = gh.createBlob(Crypto.encrypt(file.readBytes(), key.spec))
-                    entries += GitHub.Entry(remotePath, sha)
-                    done += Triple(path, plain, sha)
-                }
-                if (entries.isNotEmpty()) {
-                    gh.commit(head, entries, "Backup from ${Build.MODEL}, ${now()}")
-                    done.forEach { (p, plain, sha) -> state.put(p, plain, sha) }
-                    state.save()
-                    entries.clear() // committed
-                    finish(prefs, "↑ ${now()}")
-                    return done.size
-                }
-            }
-            if (entries.isNotEmpty()) gh.commit(head, entries, "Backup from ${Build.MODEL}, ${now()}")
+            val n = engine(context).upload(settings(prefs), "Backup from ${Build.MODEL}, ${now()}")
             finish(prefs, "↑ ${now()}")
-            entries.size
+            return n
         } finally {
             SyncLog.setBusy(null)
         }
     }
 
     /** True if the repo holds encrypted files: importing needs the password */
-    fun isEncrypted(context: Context): Boolean {
-        val prefs = Prefs(context)
-        val gh = GitHub(prefs.token, prefs.repo)
-        return gh.files(gh.head()).containsKey(Crypto.META_FILE)
-    }
+    fun isEncrypted(context: Context): Boolean = engine(context).isEncrypted(settings(Prefs(context)))
 
-    /** Downloads files missing or different on the phone. Other local files are kept. Returns the number downloaded. */
-    fun download(context: Context, password: String?): Int = synchronized(lock) {
+    /** Downloads files missing or different on the phone. Returns the number downloaded. */
+    fun download(context: Context, password: String?): Int {
         val prefs = Prefs(context)
-        if (!prefs.configured) throw GitHubException(str(R.string.no_repo))
         SyncLog.setBusy(str(R.string.importing))
         try {
             prepareFolder()
-            val d = dir
-            val gh = GitHub(prefs.token, prefs.repo)
-            val remote = gh.files(gh.head())
-            val key = remote[Crypto.META_FILE]?.let { metaSha ->
-                if (password.isNullOrEmpty()) throw WrongPasswordException()
-                Crypto.key(password, gh.blob(metaSha).decodeToString())
-            }
-            val state = State(context, prefs.repo)
-            var n = 0
-            for ((remotePath, sha) in remote) {
-                if (remotePath == "README.md" || remotePath == Crypto.META_FILE) continue
-                val encrypted = remotePath.endsWith(Crypto.SUFFIX) && key != null
-                val path = if (encrypted) remotePath.removeSuffix(Crypto.SUFFIX) else remotePath
-                val file = File(d, path)
-                if (!file.canonicalPath.startsWith(d.canonicalPath + File.separator)) continue
-                if (file.isFile) {
-                    val local = GitHub.blobSha(file)
-                    if (!encrypted && local == sha) continue
-                    if (encrypted && state.remote(path) == sha && state.plain(path) == local) continue
-                }
-                SyncLog.add("↓ $path" + if (encrypted) " 🔓" else "")
-                val data = gh.blob(sha)
-                val bytes = if (encrypted) Crypto.decrypt(data, key!!.spec) else data
-                write(file, bytes)
-                if (encrypted) state.put(path, GitHub.blobSha(bytes), sha)
-                n++
-            }
-            state.save()
+            val n = engine(context).download(settings(prefs), password)
             finish(prefs, "↓ ${now()}")
-            n
+            return n
         } finally {
             SyncLog.setBusy(null)
-        }
-    }
-
-    private fun tooBig(path: String, file: File): Boolean {
-        if (file.length() <= MAX_FILE) return false
-        SyncLog.add(str(R.string.skipped_big, path, MAX_FILE / 1024 / 1024))
-        return true
-    }
-
-    private fun write(file: File, bytes: ByteArray) {
-        file.parentFile?.mkdirs()
-        val tmp = File(file.path + ".part")
-        tmp.writeBytes(bytes)
-        if (!tmp.renameTo(file)) {
-            file.delete()
-            if (!tmp.renameTo(file)) throw IOException(str(R.string.cant_write, file.path))
         }
     }
 
@@ -245,6 +142,4 @@ object Sync {
         prefs.lastSync = text
         SyncLog.setLast(text)
     }
-
-    private const val MAX_FILE = 50L * 1024 * 1024
 }

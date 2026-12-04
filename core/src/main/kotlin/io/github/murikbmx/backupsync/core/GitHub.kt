@@ -1,6 +1,6 @@
-package io.github.murikbmx.backupsync
+package io.github.murikbmx.backupsync.core
 
-import android.util.Base64
+import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -16,7 +16,8 @@ class GitHub(private val token: String, val repo: String) {
 
     class Head(val branch: String, val commit: String, val tree: String)
 
-    class Entry(val path: String, val sha: String)
+    /** A file to add or replace; [sha] null removes the file */
+    class Entry(val path: String, val sha: String?)
 
     private fun api(method: String, path: String, body: JSONObject? = null): JSONObject {
         val conn = URL("https://api.github.com/repos/$repo$path").openConnection() as HttpURLConnection
@@ -38,11 +39,11 @@ class GitHub(private val token: String, val repo: String) {
                 val msg = runCatching { JSONObject(text).optString("message") }.getOrNull().orEmpty()
                 throw GitHubException(
                     when (code) {
-                        401 -> str(R.string.gh_401)
-                        403 -> str(R.string.gh_403, repo, msg)
-                        404 -> str(R.string.gh_404, repo)
-                        409 -> str(R.string.gh_409)
-                        else -> str(R.string.gh_error, code, msg)
+                        401 -> t("gh_401")
+                        403 -> t("gh_403", repo, msg)
+                        404 -> t("gh_404", repo)
+                        409 -> t("gh_409")
+                        else -> t("gh_error", code, msg)
                     }
                 )
             }
@@ -62,7 +63,7 @@ class GitHub(private val token: String, val repo: String) {
     /** path -> blob sha of every file in the repo */
     fun files(head: Head): Map<String, String> {
         val res = api("GET", "/git/trees/${head.tree}?recursive=1")
-        if (res.optBoolean("truncated")) throw GitHubException(str(R.string.gh_truncated))
+        if (res.optBoolean("truncated")) throw GitHubException(t("gh_truncated"))
         val out = HashMap<String, String>()
         val items = res.getJSONArray("tree")
         for (i in 0 until items.length()) {
@@ -75,16 +76,18 @@ class GitHub(private val token: String, val repo: String) {
     fun createBlob(bytes: ByteArray): String =
         api(
             "POST", "/git/blobs",
-            JSONObject().put("content", Base64.encodeToString(bytes, Base64.NO_WRAP)).put("encoding", "base64")
+            JSONObject().put("content", Base64.getEncoder().encodeToString(bytes)).put("encoding", "base64")
         ).getString("sha")
 
     fun blob(sha: String): ByteArray =
-        Base64.decode(api("GET", "/git/blobs/$sha").getString("content"), Base64.DEFAULT)
+        Base64.getMimeDecoder().decode(api("GET", "/git/blobs/$sha").getString("content"))
 
     /** One commit on top of [head] that adds or replaces [entries]; other files of the repo stay. */
     fun commit(head: Head, entries: List<Entry>, message: String) {
         val arr = JSONArray()
-        for (e in entries) arr.put(JSONObject().put("path", e.path).put("mode", "100644").put("type", "blob").put("sha", e.sha))
+        for (e in entries) {
+            arr.put(JSONObject().put("path", e.path).put("mode", "100644").put("type", "blob").put("sha", e.sha ?: JSONObject.NULL))
+        }
         val tree = api("POST", "/git/trees", JSONObject().put("base_tree", head.tree).put("tree", arr)).getString("sha")
         val commit = api(
             "POST", "/git/commits",

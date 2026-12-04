@@ -1,5 +1,6 @@
 package io.github.murikbmx.backupsync
 
+import io.github.murikbmx.backupsync.core.WrongPasswordException
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -228,7 +229,7 @@ private fun App() {
 
     // contacts already on the phone are skipped, the rest goes to the import of the Contacts app
     fun restoreContacts() {
-        val file = File(Sync.dir, Contacts.FILE_NAME)
+        val file = File(Sync.ownDir, Contacts.FILE_NAME)
         if (!file.isFile) {
             scope.launch { snackbar.showSnackbar(str(R.string.no_vcf, Contacts.FILE_NAME)) }
             return
@@ -313,7 +314,7 @@ private fun App() {
                             Icon(Icons.Outlined.Folder, null, tint = on)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(str(R.string.folder_title, Sync.FOLDER), style = MaterialTheme.typography.titleMedium, color = on)
+                                Text(str(R.string.folder_title, "${Sync.FOLDER}/${Sync.PLATFORM}"), style = MaterialTheme.typography.titleMedium, color = on)
                                 Text(
                                     if (filesAccess) str(R.string.folder_stats, plural(R.plurals.files, fileCount), sizeText(folderSize)) else str(R.string.no_storage_access),
                                     style = MaterialTheme.typography.bodyMedium, color = on,
@@ -325,6 +326,11 @@ private fun App() {
                             Spacer(Modifier.height(4.dp))
                             Text(str(R.string.last_sync, lastSync), style = MaterialTheme.typography.bodySmall, color = on)
                         }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            str(R.string.folders_hint, "${Sync.FOLDER}/${Sync.PLATFORM}"),
+                            style = MaterialTheme.typography.bodySmall, color = on,
+                        )
                         Spacer(Modifier.height(20.dp))
                         if (!filesAccess) {
                             Button(
@@ -385,7 +391,7 @@ private fun App() {
                         Column(Modifier.weight(1f)) {
                             Text(str(R.string.contacts_title), style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                str(R.string.contacts_hint, Contacts.FILE_NAME, Sync.FOLDER),
+                                str(R.string.contacts_hint, Contacts.FILE_NAME, "${Sync.FOLDER}/${Sync.PLATFORM}"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

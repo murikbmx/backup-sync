@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="open_folder">Открыть папку</string>
+    <string name="change_folder">Изменить…</string>
+    <string name="choose_folder">Выберите папку для бэкапов</string>
+    <string name="tray_open">Открыть Backup Sync</string>
+    <string name="tray_export">Экспорт сейчас</string>
+    <string name="tray_quit">Выход</string>
+    <string name="tray_hint">Автосинхронизация продолжает работать в трее</string>
+    <string name="desktop_contacts_hint">contacts.vcf с телефона синхронизируется как обычный файл</string>
+    <string name="config_hint">Настройки, в том числе токен и пароль, хранятся в %s</string>
+</resources>

@@ -39,6 +39,9 @@ android {
 }
 
 dependencies {
+    implementation(project(":core")) {
+        exclude(group = "org.json", module = "json") // part of Android
+    }
     val composeBom = platform("androidx.compose:compose-bom:2025.09.00")
     implementation(composeBom)
     implementation("androidx.compose.material3:material3")

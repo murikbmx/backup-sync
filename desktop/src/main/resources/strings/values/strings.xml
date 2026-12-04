@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="open_folder">Open folder</string>
+    <string name="change_folder">Change…</string>
+    <string name="choose_folder">Choose the backup folder</string>
+    <string name="tray_open">Open Backup Sync</string>
+    <string name="tray_export">Export now</string>
+    <string name="tray_quit">Quit</string>
+    <string name="tray_hint">Auto sync keeps running in the tray</string>
+    <string name="desktop_contacts_hint">contacts.vcf from the phone is synced like any other file</string>
+    <string name="config_hint">Settings, including the token and the password, are kept in %s</string>
+</resources>

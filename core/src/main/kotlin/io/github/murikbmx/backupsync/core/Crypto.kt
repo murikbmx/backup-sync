@@ -1,6 +1,6 @@
-package io.github.murikbmx.backupsync
+package io.github.murikbmx.backupsync.core
 
-import android.util.Base64
+import java.util.Base64
 import org.json.JSONObject
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
@@ -10,7 +10,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-class WrongPasswordException : Exception(str(R.string.wrong_password))
+class WrongPasswordException : Exception(t("wrong_password"))
 
 /**
  * Files encrypted with AES-256-GCM, the key derived from the password with PBKDF2.
@@ -43,8 +43,8 @@ object Crypto {
             .put("version", 1)
             .put("kdf", "PBKDF2WithHmacSHA256")
             .put("iterations", ITERATIONS)
-            .put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
-            .put("check", Base64.encodeToString(encrypt(CHECK.toByteArray(), spec), Base64.NO_WRAP))
+            .put("salt", Base64.getEncoder().encodeToString(salt))
+            .put("check", Base64.getEncoder().encodeToString(encrypt(CHECK.toByteArray(), spec)))
         return Key(spec, meta)
     }
 
@@ -52,9 +52,9 @@ object Crypto {
     fun key(password: String, metaText: String): Key {
         cached?.let { (p, m, k) -> if (p == password && m == metaText) return k }
         val meta = JSONObject(metaText)
-        val salt = Base64.decode(meta.getString("salt"), Base64.DEFAULT)
+        val salt = Base64.getMimeDecoder().decode(meta.getString("salt"))
         val spec = derive(password, salt, meta.optInt("iterations", ITERATIONS))
-        val check = decrypt(Base64.decode(meta.getString("check"), Base64.DEFAULT), spec)
+        val check = decrypt(Base64.getMimeDecoder().decode(meta.getString("check")), spec)
         if (!check.contentEquals(CHECK.toByteArray())) throw WrongPasswordException()
         return Key(spec, meta).also { cached = Triple(password, metaText, it) }
     }
@@ -68,7 +68,7 @@ object Crypto {
 
     fun decrypt(data: ByteArray, key: SecretKeySpec): ByteArray {
         if (data.size < MAGIC.size + 12 + 16 || !data.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) {
-            throw IllegalArgumentException(str(R.string.not_encrypted))
+            throw IllegalArgumentException(t("not_encrypted"))
         }
         val iv = data.copyOfRange(MAGIC.size, MAGIC.size + 12)
         val c = Cipher.getInstance("AES/GCM/NoPadding")

@@ -3,11 +3,17 @@ package io.github.murikbmx.backupsync
 import android.app.Application
 import androidx.annotation.PluralsRes
 import androidx.annotation.StringRes
+import io.github.murikbmx.backupsync.core.Texts
 
 class BackupSyncApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // messages of the shared code: its keys are the names of the string resources
+        Texts.provider = { key, args ->
+            val id = resources.getIdentifier(key, "string", packageName)
+            if (id == 0) key else getString(id, *args)
+        }
     }
 
     companion object {

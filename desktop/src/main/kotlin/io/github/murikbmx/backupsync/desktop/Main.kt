@@ -1,0 +1,620 @@
+package io.github.murikbmx.backupsync.desktop
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Password
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Tray
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import io.github.murikbmx.backupsync.core.SyncEngine
+import io.github.murikbmx.backupsync.core.Texts
+import io.github.murikbmx.backupsync.core.WrongPasswordException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.awt.Desktop
+import java.io.File
+import java.net.InetAddress
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import javax.swing.JFileChooser
+
+/** State shared by the window, the tray and the auto sync loop */
+object AppState {
+    val log = mutableStateListOf<String>()
+    val busy = mutableStateOf<String?>(null)
+    val lastSync = mutableStateOf(Config.lastSync)
+    val folder = mutableStateOf(Config.folder)
+
+    fun add(line: String) {
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        javax.swing.SwingUtilities.invokeLater {
+            log.add(0, "$stamp  $line")
+            if (log.size > 200) log.removeRange(200, log.size)
+        }
+    }
+
+    private fun now(): String = SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date())
+    /** The subfolder this computer uploads: Windows or Linux */
+    val platform = if (System.getProperty("os.name").startsWith("Windows")) "Windows" else "Linux"
+
+    private fun engine() = SyncEngine(folder.value, platform, Config.dir) { add(it) }
+
+    fun prepare() = engine().prepare()
+    private fun settings() = SyncEngine.Settings(Config.token, Config.repo, Config.password)
+    private val host = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("PC")
+
+    fun localFiles(): Map<String, File> = engine().localFiles()
+
+    fun upload(auto: Boolean = false): Int {
+        busy.value = s(if (auto) "auto_sync" else "uploading")
+        try {
+            if (localFiles().isEmpty()) {
+                if (!auto) add(s("folder_empty", File(folder.value, platform).path))
+                return 0
+            }
+            val n = engine().upload(settings(), "Backup from $host, ${now()}")
+            finish("↑ ${now()}")
+            return n
+        } finally {
+            busy.value = null
+        }
+    }
+
+    fun isEncrypted() = engine().isEncrypted(settings())
+
+    fun download(password: String?): Int {
+        busy.value = s("importing")
+        try {
+            val n = engine().download(settings(), password)
+            finish("↓ ${now()}")
+            return n
+        } finally {
+            busy.value = null
+        }
+    }
+
+    private fun finish(text: String) {
+        Config.lastSync = text
+        lastSync.value = text
+    }
+}
+
+/** Auto sync while the app runs: polls the folder every 10 s ("right after a change") or uploads every N minutes */
+object AutoSync {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var job: kotlinx.coroutines.Job? = null
+
+    private fun snapshot(): Map<String, Pair<Long, Long>> =
+        AppState.localFiles().mapValues { (_, f) -> f.length() to f.lastModified() }
+
+    fun restart() {
+        job?.cancel()
+        job = null
+        if (!Config.autoSync) return
+        val interval = Config.interval
+        job = scope.launch {
+            if (interval == 0) {
+                var last = runCatching { snapshot() }.getOrDefault(emptyMap())
+                var lastFull = 0L
+                var pending = true // catch up with what changed while the app was closed
+                var retryAt = 0L
+                while (true) {
+                    delay(10_000)
+                    val now = System.currentTimeMillis()
+                    val snap = runCatching { snapshot() }.getOrDefault(last)
+                    val changed = snap != last
+                    last = snap
+                    if (changed) { pending = true; continue } // wait until the folder is quiet for 10 s
+                    if (now - lastFull > 60 * 60_000L) pending = true
+                    if (pending && now >= retryAt) {
+                        retryAt = if (run()) 0L else now + 5 * 60_000L
+                        if (retryAt == 0L) { pending = false; lastFull = now }
+                    }
+                }
+            } else {
+                while (true) {
+                    if (!run()) {
+                        delay(5 * 60_000L)
+                        continue
+                    }
+                    delay(interval * 60_000L)
+                }
+            }
+        }
+    }
+
+    /** One upload; false on an error (retried later) */
+    private fun run(): Boolean {
+        if (!Config.configured) return true
+        return try {
+            val n = AppState.upload(auto = true)
+            if (n > 0) AppState.add(s("auto_uploaded", n))
+            true
+        } catch (e: Exception) {
+            val msg = if (e is WrongPasswordException) s("password_mismatch") else e.message ?: e.javaClass.simpleName
+            AppState.add(s("auto_error", msg))
+            false
+        }
+    }
+}
+
+val INTERVALS = listOf(0, 15, 30, 60, 180, 360, 720, 1440)
+
+fun intervalText(minutes: Int): String = when {
+    minutes == 0 -> s("interval_now")
+    minutes < 60 -> s("interval_min", minutes)
+    minutes == 60 -> s("interval_hour")
+    minutes == 1440 -> s("interval_day")
+    else -> s("interval_hours", minutes / 60)
+}
+
+private fun sizeText(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> s("size_gb", bytes / 1024.0 / 1024 / 1024)
+    bytes >= 1024L * 1024 -> s("size_mb", bytes / 1024.0 / 1024)
+    bytes >= 1024 -> s("size_kb", bytes / 1024.0)
+    else -> s("size_b", bytes)
+}
+
+private fun errorText(e: Throwable): String = when (e) {
+    is WrongPasswordException -> s("wrong_password")
+    else -> s("error", e.message ?: e.javaClass.simpleName)
+}
+
+private fun openFolder(dir: File) {
+    dir.mkdirs()
+    runCatching { Desktop.getDesktop().open(dir) }
+        .onFailure { runCatching { ProcessBuilder("xdg-open", dir.path).start() } }
+}
+
+private val Blue = Color(0xFF1F6FEB)
+
+private fun colors(dark: Boolean): ColorScheme = if (dark) {
+    darkColorScheme(
+        primary = Color(0xFFA8C7FF), onPrimary = Color(0xFF002F65),
+        primaryContainer = Color(0xFF00458E), onPrimaryContainer = Color(0xFFD6E3FF),
+        secondaryContainer = Color(0xFF3E4759), onSecondaryContainer = Color(0xFFDAE2F9),
+    )
+} else {
+    lightColorScheme(
+        primary = Blue, onPrimary = Color.White,
+        primaryContainer = Color(0xFFD6E3FF), onPrimaryContainer = Color(0xFF001B3E),
+        secondaryContainer = Color(0xFFDAE2F9), onSecondaryContainer = Color(0xFF131C2B),
+    )
+}
+
+fun main() {
+    Texts.provider = { key, args -> Strings.get(key, *args) }
+    AutoSync.restart()
+    application {
+        var visible by remember { mutableStateOf(true) }
+        val trayScope = rememberCoroutineScope()
+        val icon = painterResource("icon.png")
+        Tray(
+            icon = icon,
+            tooltip = "Backup Sync",
+            onAction = { visible = true },
+            menu = {
+                Item(s("tray_open"), onClick = { visible = true })
+                Item(s("tray_export"), onClick = {
+                    trayScope.launch(Dispatchers.IO) {
+                        runCatching { AppState.upload() }
+                            .onSuccess { n -> AppState.add(if (n == 0) s("github_up_to_date") else s("uploaded_n", n)) }
+                            .onFailure { AppState.add(errorText(it)) }
+                    }
+                })
+                Separator()
+                Item(s("tray_quit"), onClick = ::exitApplication)
+            },
+        )
+        Window(
+            onCloseRequest = {
+                // with auto sync on, closing the window keeps the app in the tray
+                if (Config.autoSync) visible = false else exitApplication()
+            },
+            visible = visible,
+            title = "Backup Sync",
+            icon = icon,
+            state = rememberWindowState(size = DpSize(560.dp, 860.dp)),
+        ) {
+            MaterialTheme(colorScheme = colors(isSystemInDarkTheme())) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+                    App()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun App() {
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val busy by AppState.busy
+    val lastSync by AppState.lastSync
+    var folder by AppState.folder
+    var fileCount by remember { mutableIntStateOf(0) }
+    var folderSize by remember { mutableLongStateOf(0L) }
+    var autoSync by remember { mutableStateOf(Config.autoSync) }
+    var interval by remember { mutableIntStateOf(Config.interval) }
+    var token by remember { mutableStateOf(Config.token) }
+    var repo by remember { mutableStateOf(Config.repo) }
+    var password by remember { mutableStateOf(Config.password) }
+    var showToken by remember { mutableStateOf(false) }
+    var showPassword by remember { mutableStateOf(false) }
+    var askPassword by remember { mutableStateOf(false) }
+    var working by remember { mutableStateOf(false) }
+    val configured = token.isNotBlank() && repo.contains('/')
+
+    suspend fun refresh() {
+        val files = withContext(Dispatchers.IO) { AppState.prepare(); AppState.localFiles().values.toList() }
+        fileCount = files.size
+        folderSize = files.sumOf { it.length() }
+    }
+    LaunchedEffect(folder, lastSync) {
+        while (true) {
+            refresh()
+            delay(5_000)
+        }
+    }
+
+    fun run(block: () -> String) {
+        if (working) return
+        working = true
+        scope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) { block() }
+            } catch (e: Exception) {
+                errorText(e)
+            }
+            AppState.add(result)
+            working = false
+            refresh()
+            snackbar.showSnackbar(result)
+        }
+    }
+
+    fun upload() = run {
+        val n = AppState.upload()
+        if (n == 0) s("github_up_to_date") else s("uploaded_n", n)
+    }
+
+    fun download(pass: String?) = run {
+        val n = AppState.download(pass)
+        if (n == 0) s("folder_up_to_date") else s("downloaded_n", n)
+    }
+
+    fun startImport() {
+        if (working) return
+        working = true
+        scope.launch {
+            val encrypted = try {
+                withContext(Dispatchers.IO) { AppState.isEncrypted() }
+            } catch (e: Exception) {
+                working = false
+                snackbar.showSnackbar(errorText(e))
+                return@launch
+            }
+            working = false
+            if (encrypted) askPassword = true else download(null)
+        }
+    }
+
+    fun chooseFolder() {
+        val chooser = JFileChooser(folder.parentFile).apply {
+            fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+            dialogTitle = s("choose_folder")
+            selectedFile = folder
+        }
+        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+            folder = chooser.selectedFile
+            Config.folder = chooser.selectedFile
+            AutoSync.restart()
+        }
+    }
+
+    if (askPassword) {
+        PasswordDialog(onDismiss = { askPassword = false }, onConfirm = { p -> askPassword = false; download(p) })
+    }
+
+    Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Backup Sync", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+
+            AnimatedVisibility(visible = busy != null || working) {
+                Column {
+                    Text(busy ?: s("connecting"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
+
+            // folder + main actions
+            Card(
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                val on = MaterialTheme.colorScheme.onPrimaryContainer
+                Column(Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Folder, null, tint = on)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(File(folder, AppState.platform).path, style = MaterialTheme.typography.titleMedium, color = on, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(s("folder_stats", Strings.plural("files", fileCount), sizeText(folderSize)), style = MaterialTheme.typography.bodyMedium, color = on)
+                        }
+                        if (password.isNotEmpty()) Icon(Icons.Outlined.Lock, s("encryption"), tint = on)
+                    }
+                    if (lastSync.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(s("last_sync", lastSync), style = MaterialTheme.typography.bodySmall, color = on)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(s("folders_hint", AppState.platform), style = MaterialTheme.typography.bodySmall, color = on)
+                    Row {
+                        TextButton(onClick = { openFolder(folder) }) { Text(s("open_folder")) }
+                        TextButton(onClick = { chooseFolder() }) { Text(s("change_folder")) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    val enabled = configured && busy == null && !working
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        BigAction(s("export"), Icons.Outlined.CloudUpload, enabled, Modifier.weight(1f)) { upload() }
+                        BigAction(s("import_"), Icons.Outlined.CloudDownload, enabled, Modifier.weight(1f), tonal = true) { startImport() }
+                    }
+                    if (!configured) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(s("set_repo"), style = MaterialTheme.typography.bodySmall, color = on)
+                    }
+                }
+            }
+
+            // auto sync
+            Section(Icons.Outlined.Sync, s("auto_sync")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(s("auto_title"), style = MaterialTheme.typography.bodyLarge)
+                        Text(s("auto_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(s("tray_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(checked = autoSync, enabled = configured, onCheckedChange = {
+                        autoSync = it
+                        Config.autoSync = it
+                        AutoSync.restart()
+                    })
+                }
+                AnimatedVisibility(visible = autoSync) {
+                    Column {
+                        Spacer(Modifier.height(12.dp))
+                        IntervalPicker(interval) { m ->
+                            interval = m
+                            Config.interval = m
+                            AutoSync.restart()
+                        }
+                    }
+                }
+            }
+
+            // GitHub settings
+            Section(Icons.Outlined.Key, "GitHub") {
+                OutlinedTextField(
+                    value = repo, onValueChange = { repo = it; Config.repo = it },
+                    label = { Text(s("repo")) }, placeholder = { Text("user/backups") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    supportingText = { Text(s("repo_hint")) },
+                )
+                Spacer(Modifier.height(4.dp))
+                SecretField(token, { token = it; Config.token = it }, s("token"), Icons.Outlined.Key, showToken, { showToken = !showToken }, s("token_hint"))
+                Spacer(Modifier.height(4.dp))
+                SecretField(
+                    password, { password = it; Config.password = it }, s("password"), Icons.Outlined.Password, showPassword,
+                    { showPassword = !showPassword }, if (password.isEmpty()) s("password_empty") else s("password_set"),
+                )
+                TextButton(onClick = {
+                    runCatching { Desktop.getDesktop().browse(java.net.URI("https://github.com/settings/personal-access-tokens/new")) }
+                }) { Text(s("create_token")) }
+                Text(s("desktop_contacts_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
+                Text(s("config_hint", Config.dir.path), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            // activity log
+            if (AppState.log.isNotEmpty()) {
+                Section(null, s("log")) {
+                    AppState.log.take(30).forEachIndexed { i, line ->
+                        if (i > 0) HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                        Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IntervalPicker(minutes: Int, onPick: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            modifier = Modifier.fillMaxWidth().clickable { open = true },
+        ) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(s("interval"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Text(intervalText(minutes), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                }
+                Icon(Icons.Outlined.ExpandMore, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (m in INTERVALS) {
+                DropdownMenuItem(text = { Text(intervalText(m)) }, onClick = { open = false; onPick(m) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecretField(
+    value: String, onChange: (String) -> Unit, label: String, icon: ImageVector,
+    shown: Boolean, onToggle: () -> Unit, hint: String,
+) {
+    OutlinedTextField(
+        value = value, onValueChange = onChange,
+        label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+        leadingIcon = { Icon(icon, null) },
+        trailingIcon = {
+            IconButton(onClick = onToggle) {
+                Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, s("show"))
+            }
+        },
+        visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        supportingText = { Text(hint) },
+    )
+}
+
+@Composable
+private fun PasswordDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var value by remember { mutableStateOf("") }
+    var shown by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.Lock, null) },
+        title = { Text(s("encrypted_title")) },
+        text = {
+            Column {
+                Text(s("encrypted_text"))
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = value, onValueChange = { value = it }, label = { Text(s("password")) }, singleLine = true,
+                    visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { shown = !shown }) {
+                            Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, s("show"))
+                        }
+                    },
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value.isNotEmpty()) { Text(s("import_")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s("cancel")) } },
+    )
+}
+
+@Composable
+private fun BigAction(text: String, icon: ImageVector, enabled: Boolean, modifier: Modifier = Modifier, tonal: Boolean = false, onClick: () -> Unit) {
+    val content: @Composable () -> Unit = {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, null, Modifier.size(28.dp))
+            Spacer(Modifier.height(6.dp))
+            Text(text, style = MaterialTheme.typography.titleMedium)
+        }
+    }
+    val m = modifier.height(96.dp)
+    val shape = RoundedCornerShape(24.dp)
+    if (tonal) FilledTonalButton(onClick = onClick, enabled = enabled, modifier = m, shape = shape) { content() }
+    else Button(onClick = onClick, enabled = enabled, modifier = m, shape = shape) { content() }
+}
+
+@Composable
+private fun Section(icon: ImageVector?, title: String, content: @Composable () -> Unit) {
+    Card(
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(12.dp))
+                }
+                Text(title, style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(16.dp))
+            content()
+        }
+    }
+}
