@@ -53,6 +53,14 @@ object Config {
         get() = get("last", "")
         set(v) = set("last", v)
 
+    /** Windows: the letter of the drive that shows the backup folder, "" for none */
+    var driveLetter: String
+        get() = get("drive", "")
+        set(v) = set("drive", v)
+    var autostart: Boolean
+        get() = get("autostart", "false").toBoolean()
+        set(v) = set("autostart", v.toString())
+
     /** "github" or "mega" */
     var storage: String
         get() = get("storage", "github")

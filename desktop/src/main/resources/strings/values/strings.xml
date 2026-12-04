@@ -9,4 +9,11 @@
     <string name="tray_hint">Auto sync keeps running in the tray</string>
     <string name="desktop_contacts_hint">contacts.vcf from the phone is synced like any other file</string>
     <string name="config_hint">Settings, including the token and the password, are kept in %s</string>
+    <string name="system">System</string>
+    <string name="drive_letter">Drive letter</string>
+    <string name="drive_hint">The backup folder shows up in This PC as drive %s:</string>
+    <string name="drive_busy">Drive %s: is already in use</string>
+    <string name="autostart">Start with the system</string>
+    <string name="autostart_hint">Starts minimized to the tray, so auto sync keeps running</string>
+    <string name="autostart_unavailable">Available in the installed app</string>
 </resources>
