@@ -204,11 +204,17 @@ object SystemIntegration {
 
     // -------------------- restart after an update --------------------
 
-    /** The jar files of the running app, with their size and time, as they were at start */
+    /**
+     * Files of the folders that hold the jars of the running app, with their size and time. Folders, not the
+     * jars themselves: a new version brings jars of other names (their names carry a hash) and removes the old.
+     */
     private fun appFiles(): Map<String, Pair<Long, Long>> =
         System.getProperty("java.class.path").orEmpty().split(File.pathSeparatorChar)
             .filter { it.endsWith(".jar") }
-            .associateWith { File(it).let { f -> f.length() to f.lastModified() } }
+            .mapNotNull { File(it).absoluteFile.parentFile }
+            .distinct()
+            .flatMap { dir -> dir.listFiles().orEmpty().filter { it.isFile }.toList() }
+            .associate { f -> f.path to (f.length() to f.lastModified()) }
 
     /**
      * Installing a new version over the running one replaces its files, but the running copy keeps the old
@@ -227,7 +233,7 @@ object SystemIntegration {
                 while (true) {
                     Thread.sleep(10_000)
                     val now = appFiles()
-                    if (now == last && now.keys.all { File(it).isFile }) break
+                    if (now == last && now.isNotEmpty()) break
                     last = now
                 }
                 val args = if (visible()) listOf(exe) else listOf(exe, "--minimized")
