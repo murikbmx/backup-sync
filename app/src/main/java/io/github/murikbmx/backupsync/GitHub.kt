@@ -11,11 +11,12 @@ import java.security.MessageDigest
 
 class GitHubException(message: String) : IOException(message)
 
-/**
- * The backup repo through the Git Data API: files are blobs of one tree, each upload is one commit.
- * Only what changed is sent or fetched: files are compared by their git blob hash.
- */
-class GitHub(private val token: String, private val repo: String) {
+/** The backup repo through the Git Data API: files are blobs of one tree, each upload is one commit. */
+class GitHub(private val token: String, val repo: String) {
+
+    class Head(val branch: String, val commit: String, val tree: String)
+
+    class Entry(val path: String, val sha: String)
 
     private fun api(method: String, path: String, body: JSONObject? = null): JSONObject {
         val conn = URL("https://api.github.com/repos/$repo$path").openConnection() as HttpURLConnection
@@ -51,9 +52,7 @@ class GitHub(private val token: String, private val repo: String) {
         }
     }
 
-    private class Head(val branch: String, val commit: String, val tree: String)
-
-    private fun head(): Head {
+    fun head(): Head {
         val branch = api("GET", "").getString("default_branch")
         val commit = api("GET", "/git/ref/heads/$branch").getJSONObject("object").getString("sha")
         val tree = api("GET", "/git/commits/$commit").getJSONObject("tree").getString("sha")
@@ -61,8 +60,8 @@ class GitHub(private val token: String, private val repo: String) {
     }
 
     /** path -> blob sha of every file in the repo */
-    private fun remoteFiles(tree: String): Map<String, String> {
-        val res = api("GET", "/git/trees/$tree?recursive=1")
+    fun files(head: Head): Map<String, String> {
+        val res = api("GET", "/git/trees/${head.tree}?recursive=1")
         if (res.optBoolean("truncated")) throw GitHubException("В репозитории слишком много файлов для одного запроса")
         val out = HashMap<String, String>()
         val items = res.getJSONArray("tree")
@@ -73,73 +72,36 @@ class GitHub(private val token: String, private val repo: String) {
         return out
     }
 
-    /** Uploads new and changed files of [dir]. Files deleted on the phone stay in the repo. */
-    fun upload(dir: File, message: String, log: (String) -> Unit): Int {
-        val local = localFiles(dir)
-        if (local.isEmpty()) throw GitHubException("Папка ${dir.path} пустая, выгружать нечего")
-        val head = head()
-        val remote = remoteFiles(head.tree)
-        val changed = local.filter { (path, file) -> remote[path] != blobSha(file) }
-        if (changed.isEmpty()) return 0
+    fun createBlob(bytes: ByteArray): String =
+        api(
+            "POST", "/git/blobs",
+            JSONObject().put("content", Base64.encodeToString(bytes, Base64.NO_WRAP)).put("encoding", "base64")
+        ).getString("sha")
 
-        val entries = JSONArray()
-        for ((path, file) in changed) {
-            if (file.length() > MAX_FILE) {
-                log("⚠ пропущен $path: больше ${MAX_FILE / 1024 / 1024} МБ")
-                continue
-            }
-            log("↑ $path")
-            val sha = api(
-                "POST", "/git/blobs",
-                JSONObject()
-                    .put("content", Base64.encodeToString(file.readBytes(), Base64.NO_WRAP))
-                    .put("encoding", "base64")
-            ).getString("sha")
-            entries.put(JSONObject().put("path", path).put("mode", "100644").put("type", "blob").put("sha", sha))
-        }
-        if (entries.length() == 0) return 0
-        val tree = api("POST", "/git/trees", JSONObject().put("base_tree", head.tree).put("tree", entries)).getString("sha")
+    fun blob(sha: String): ByteArray =
+        Base64.decode(api("GET", "/git/blobs/$sha").getString("content"), Base64.DEFAULT)
+
+    /** One commit on top of [head] that adds or replaces [entries]; other files of the repo stay. */
+    fun commit(head: Head, entries: List<Entry>, message: String) {
+        val arr = JSONArray()
+        for (e in entries) arr.put(JSONObject().put("path", e.path).put("mode", "100644").put("type", "blob").put("sha", e.sha))
+        val tree = api("POST", "/git/trees", JSONObject().put("base_tree", head.tree).put("tree", arr)).getString("sha")
         val commit = api(
             "POST", "/git/commits",
             JSONObject().put("message", message).put("tree", tree).put("parents", JSONArray().put(head.commit))
         ).getString("sha")
         api("PATCH", "/git/refs/heads/${head.branch}", JSONObject().put("sha", commit))
-        return entries.length()
-    }
-
-    /** Downloads files that are missing on the phone or differ from the repo. Other local files are kept. */
-    fun download(dir: File, log: (String) -> Unit): Int {
-        val remote = remoteFiles(head().tree)
-        var n = 0
-        for ((path, sha) in remote) {
-            if (path == "README.md") continue // created with the repo, not a backup
-            val file = File(dir, path)
-            if (!file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) continue
-            if (file.isFile && blobSha(file) == sha) continue
-            log("↓ $path")
-            val blob = api("GET", "/git/blobs/$sha")
-            val bytes = Base64.decode(blob.getString("content"), Base64.DEFAULT)
-            file.parentFile?.mkdirs()
-            val tmp = File(file.path + ".part")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(file)) {
-                file.delete()
-                if (!tmp.renameTo(file)) throw IOException("Не удалось записать ${file.path}")
-            }
-            n++
-        }
-        return n
     }
 
     companion object {
-        const val MAX_FILE = 50L * 1024 * 1024
-
-        fun localFiles(dir: File): Map<String, File> =
-            dir.walkTopDown()
-                .filter { it.isFile && !it.name.endsWith(".part") }
-                .associateBy { it.relativeTo(dir).invariantSeparatorsPath }
-
         /** the hash git gives a file: sha1("blob <size>\0" + content) */
+        fun blobSha(bytes: ByteArray): String {
+            val md = MessageDigest.getInstance("SHA-1")
+            md.update("blob ${bytes.size}\u0000".toByteArray())
+            md.update(bytes)
+            return md.digest().hex()
+        }
+
         fun blobSha(file: File): String {
             val md = MessageDigest.getInstance("SHA-1")
             md.update("blob ${file.length()}\u0000".toByteArray())
@@ -151,7 +113,9 @@ class GitHub(private val token: String, private val repo: String) {
                     md.update(buf, 0, r)
                 }
             }
-            return md.digest().joinToString("") { "%02x".format(it) }
+            return md.digest().hex()
         }
+
+        private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
     }
 }

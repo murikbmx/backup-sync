@@ -2,11 +2,15 @@
 
 Android app (no root) that keeps a backup folder in sync with a private GitHub repo.
 
-- Creates the folder `Backups` in the root of the phone storage (`/storage/emulated/0/Backups`).
+- Creates the folder `BackupSync` in the root of the phone storage (`/storage/emulated/0/BackupSync`).
   Put any files there: settings exports of Morphe-patched apps (YouTube, Gboard, Poweramp Equalizer, ...), anything else.
 - **Export** uploads new and changed files to the repo as one commit (files deleted on the phone stay in the repo and in its history).
 - **Import** downloads files that are missing or differ on the phone; other local files are kept.
-- **Contacts**: on export they are saved into `Backups/contacts.vcf`; "Restore contacts" hands that file to the Contacts app.
+- **Contacts**: on export they are saved into `BackupSync/contacts.vcf`; "Restore contacts" hands that file to the Contacts app.
+- **Password** (optional): files are encrypted on the phone with AES-256-GCM (key from PBKDF2) and stored as `*.enc`;
+  the salt and a password check live in `.backupsync.json`. Import asks for the password. A lost password can't be recovered.
+- **Auto sync** (optional): a foreground service uploads right after a file appears or changes (15 s later, plus a full
+  check every hour), or every 15 min … 24 h. It starts again after a reboot.
 - Files up to 50 MB.
 
 ## Setup
