@@ -200,7 +200,8 @@ class Mega(private var session: Session? = null) {
         val key = ul.copyOfRange(0, 16)
         val nonce = ul.copyOfRange(16, 24)
 
-        val target = (api(JSONObject().put("a", "u").put("s", data.size)) as JSONObject).getString("p")
+        // ssl 2: an https address (Android refuses plain http), forced anyway
+        val target = https((api(JSONObject().put("a", "u").put("ssl", 2).put("s", data.size)) as JSONObject).getString("p"))
         val c = Cipher.getInstance("AES/CTR/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(nonce + ByteArray(8)))
         val encrypted = c.doFinal(data)
@@ -235,8 +236,8 @@ class Mega(private var session: Session? = null) {
 
     fun download(node: Node): ByteArray {
         val k = node.key ?: throw MegaException(-14, t("mega_error", -14))
-        val res = api(JSONObject().put("a", "g").put("g", 1).put("ssl", 1).put("n", node.handle)) as JSONObject
-        val conn = URL(res.getString("g")).openConnection() as HttpURLConnection
+        val res = api(JSONObject().put("a", "g").put("g", 1).put("ssl", 2).put("n", node.handle)) as JSONObject
+        val conn = URL(https(res.getString("g"))).openConnection() as HttpURLConnection
         val encrypted = try {
             conn.connectTimeout = 20_000
             conn.readTimeout = 300_000
@@ -255,6 +256,8 @@ class Mega(private var session: Session? = null) {
 
     companion object {
         private val random = SecureRandom()
+
+        private fun https(url: String) = if (url.startsWith("http://")) "https://" + url.removePrefix("http://") else url
 
         fun b64(b: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
         fun unb64(s: String): ByteArray = Base64.getUrlDecoder().decode(s.trim().trimEnd('=').replace('+', '-').replace('/', '_'))
