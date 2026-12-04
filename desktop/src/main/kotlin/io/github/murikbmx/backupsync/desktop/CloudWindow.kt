@@ -55,7 +55,8 @@ import java.io.File
 /**
  * The small window for a file of another system, run as its own process: Explorer or the file manager
  * starts the app with the file when its placeholder ("<name>.cloud") is opened, or with an action from
- * the right-click menu ("--cloud download|delete|info|free <file>").
+ * the right-click menu ("--cloud download|delete|info|free <file>"). For a folder of the backup the same
+ * actions apply to everything in it.
  */
 object CloudWindow {
     val ACTIONS = listOf("download", "delete", "info", "free", "open")
@@ -78,6 +79,7 @@ object CloudWindow {
                 MaterialTheme(colorScheme = colors(isSystemInDarkTheme())) {
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                         if (cloudPath == null) NotOurs(file, ::exitApplication)
+                        else if (file.isDirectory) FolderPane(cloudPath, action, ::exitApplication)
                         else CloudFilePane(cloudPath, action, ::exitApplication)
                     }
                 }
@@ -239,5 +241,103 @@ private fun PaneAction(icon: ImageVector, text: String, enabled: Boolean, onClic
             Spacer(Modifier.width(12.dp))
             Text(text)
         }
+    }
+}
+
+/** The small window for a folder of the backup: everything in it at once */
+@Composable
+private fun FolderPane(path: String, startAction: String, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val real = remember { File(Config.folder, path) }
+    var info by remember { mutableStateOf<SyncEngine.FolderInfo?>(null) }
+    var confirmDelete by remember { mutableStateOf(startAction == "delete") }
+    var working by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf(false) }
+    val name = path.substringAfterLast('/')
+    val system = path.substringBefore('/')
+
+    fun reload() {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { AppState.folderInfo(path) }
+                    .onSuccess { info = it }
+                    .onFailure { message = cloudError(it); error = true }
+            }
+        }
+    }
+
+    fun act(close: Boolean, block: () -> String?) {
+        working = true
+        message = null
+        scope.launch {
+            val result = try {
+                Result.success(withContext(Dispatchers.IO) { block() })
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            working = false
+            result.onSuccess { text ->
+                if (close) onClose() else { message = text; error = false; reload() }
+            }.onFailure { message = cloudError(it); error = true }
+        }
+    }
+
+    fun downloadAll() = act(false) { s("folder_downloaded", AppState.fetchFolder(path)) }
+    fun freeAll() = act(false) {
+        val (freed, kept) = AppState.freeUpFolder(path)
+        s("folder_freed", freed) + if (kept > 0) "\n" + s("folder_kept", kept) else ""
+    }
+
+    LaunchedEffect(Unit) {
+        reload()
+        when (startAction) {
+            "download" -> downloadAll()
+            "free" -> freeAll()
+        }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp)) {
+        Text(name, style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(6.dp))
+        val i = info
+        Text(
+            if (i == null) "…" else s("folder_state", system, i.files, cloudSize(i.size), i.local),
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        message?.let {
+            Spacer(Modifier.height(12.dp))
+            Text(it, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+        }
+        if (working) {
+            Spacer(Modifier.height(16.dp))
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        Spacer(Modifier.height(20.dp))
+
+        if (confirmDelete) {
+            Text(s("folder_delete_title", name), style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(6.dp))
+            Text(s("folder_delete_text", i?.files ?: 0), style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { act(true) { AppState.deleteFolder(path); null } },
+                    enabled = !working && i != null,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) { Text(s("cloud_delete")) }
+                TextButton(onClick = { confirmDelete = false }, enabled = !working) { Text(s("cancel")) }
+            }
+            return@Column
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            PaneAction(Icons.Outlined.FolderOpen, s("folder_open"), !working) { openFile(real); onClose() }
+            PaneAction(Icons.Outlined.CloudDownload, s("folder_download"), !working && i != null && i.local < i.files) { downloadAll() }
+            PaneAction(Icons.Outlined.CloudOff, s("cloud_free_up"), !working && i != null && i.local > 0) { freeAll() }
+            PaneAction(Icons.Outlined.Delete, s("folder_delete"), !working && i != null) { confirmDelete = true }
+        }
+        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = onClose, enabled = !working) { Text(s("close")) }
     }
 }

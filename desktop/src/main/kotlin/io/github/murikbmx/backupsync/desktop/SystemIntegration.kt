@@ -128,6 +128,12 @@ object SystemIntegration {
             e += Triple(key, "AppliesTo", where)
             e += Triple("$key\\command", null, cmd(action))
         }
+        // folders of the backup: the same small window, for everything in the folder
+        val dirKey = "$classes\\Directory\\shell\\BackupSync.Menu"
+        e += Triple(dirKey, "MUIVerb", s("cloud_menu_more"))
+        e += Triple(dirKey, "Icon", icon)
+        e += Triple(dirKey, "AppliesTo", where)
+        e += Triple("$dirKey\\command", null, cmd("info"))
         regImport(e)
         run("ie4uinit.exe", "-show") // icons of the new file type
     }
@@ -182,6 +188,18 @@ object SystemIntegration {
                 for ((a, label) in actions) append("\n[Desktop Action $a]\nName=${s(label)}\nIcon=$icon\nExec=$q --cloud $a %f\n")
             },
             executable = true,
+        )
+        // Dolphin: the small window for a folder of the backup (other folders get a "not in the backup" note)
+        write(
+            "$data/kio/servicemenus/backup-sync-folder.desktop",
+            "[Desktop Entry]\nType=Service\nMimeType=inode/directory;\nActions=folder;\n\n" +
+                "[Desktop Action folder]\nName=${s("cloud_menu_more")}\nIcon=$icon\nExec=$q --cloud info %f\n",
+            executable = true,
+        )
+        write(
+            "$data/nemo/actions/backup-sync-folder.nemo_action",
+            "[Nemo Action]\nName=${s("cloud_menu_more")}\nComment=Backup Sync\nExec=$q --cloud info %F\n" +
+                "Icon-Name=folder-cloud\nSelection=s\nMimetypes=inode/directory;\n",
         )
         // Nemo (Cinnamon): entries on placeholders
         for ((a, label) in actions) {

@@ -167,4 +167,59 @@ class CoreTest {
             assertTrue(!ph.exists())
         }
     }
+
+    @Test
+    fun emptyFoldersAndFolderDelete() {
+        val storage = MemoryStorage()
+        val linuxRoot = tempDir()
+        val linux = SyncEngine(linuxRoot, "Linux", tempDir()) {}
+        linux.prepare()
+        File(linux.dir, "Empty/Inner").mkdirs()
+        File(linux.dir, "Docs").mkdirs()
+        File(linux.dir, "Docs/a.txt").writeText("a")
+        File(linux.dir, "Docs/b.txt").writeText("b")
+        assertEquals(3, linux.upload(storage, "", "test"))
+        assertTrue("Linux/Empty/Inner/${SyncEngine.KEEP}" in storage.files)
+
+        val windowsRoot = tempDir()
+        val windows = SyncEngine(windowsRoot, "Windows", tempDir()) {}
+        windows.prepare()
+        windows.refresh(storage, "")
+        assertTrue(File(windowsRoot, "Linux/Empty/Inner").isDirectory, "empty folder shown")
+        assertTrue(File(windowsRoot, "Linux/Docs/a.txt.cloud").isFile)
+        assertEquals(2, windows.folderInfo(storage, "Linux/Docs").files)
+        assertEquals(2, windows.fetchFolder(storage, "", "Linux/Docs"))
+        assertEquals("b", File(windowsRoot, "Linux/Docs/b.txt").readText())
+        assertEquals(2 to 0, windows.freeUpFolder(storage, "Linux/Docs"))
+        assertTrue(File(windowsRoot, "Linux/Docs/b.txt.cloud").isFile)
+
+        // deleted from the Windows side: gone from the storage, and from Linux at its next check
+        windows.deleteFolder(storage, "Linux/Docs", "test")
+        assertTrue(storage.files.keys.none { it.startsWith("Linux/Docs/") })
+        assertTrue(!File(windowsRoot, "Linux/Docs").exists())
+        linux.refresh(storage, "")
+        assertTrue(!File(linux.dir, "Docs").exists(), "deleted on the other device")
+        assertEquals(0, linux.upload(storage, "", "test"), "does not come back")
+        assertTrue(File(linux.dir, "Empty/Inner").isDirectory, "the rest stays")
+    }
+
+    @Test
+    fun changedHereComesBackAndLostStorageDeletesNothing() {
+        val storage = MemoryStorage()
+        val linux = SyncEngine(tempDir(), "Linux", tempDir()) {}
+        linux.prepare()
+        File(linux.dir, "a.txt").writeText("a")
+        File(linux.dir, "b.txt").writeText("b")
+        linux.upload(storage, "secret", "test")
+        // a.txt deleted elsewhere but edited here meanwhile: it goes up again
+        storage.files.remove("Linux/a.txt.enc")
+        File(linux.dir, "a.txt").writeText("a, edited")
+        File(linux.dir, "a.txt").setLastModified(System.currentTimeMillis() + 5000)
+        assertEquals(1, linux.upload(storage, "secret", "test"))
+        assertTrue(File(linux.dir, "a.txt").isFile)
+        // the whole backup gone (only the key file left): nothing is deleted here
+        storage.files.keys.removeAll { it.startsWith("Linux/") }
+        linux.refresh(storage, "secret")
+        assertTrue(File(linux.dir, "a.txt").isFile && File(linux.dir, "b.txt").isFile)
+    }
 }

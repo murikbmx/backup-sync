@@ -23,6 +23,9 @@ Keeps a backup folder in sync with a private GitHub repo or a MEGA cloud. Androi
 - **Drive letter** (Windows): the backup folder shows up in This PC as a drive (the last free letter, usually Z:) labelled
   "Backup Sync" with the app icon, holding the Android, Windows and Linux folders (`subst`, set again on every start).
 - Files of any size with MEGA (sent in pieces); up to 50 MB with GitHub.
+- Folders go up too, empty ones as well. Deleting a file or folder in the backup folder as usual leaves it in the cloud;
+  the small window of a placeholder or of a folder (right click → Backup Sync) deletes it from the cloud and from
+  the other devices.
 
 ## Storage
 - **GitHub**: a private repo; every export is a commit, so the history of every file is kept.

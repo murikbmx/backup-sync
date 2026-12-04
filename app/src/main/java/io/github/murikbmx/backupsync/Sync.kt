@@ -125,7 +125,7 @@ object Sync {
         SyncLog.setBusy(str(if (auto) R.string.auto_sync else R.string.uploading))
         try {
             prepareFolder()
-            if (localFiles().isEmpty()) {
+            if (engine(context).nothingToUpload()) {
                 if (!auto) SyncLog.add(str(R.string.folder_empty, "$FOLDER/$PLATFORM"))
                 return 0
             }

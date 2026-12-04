@@ -104,7 +104,8 @@ class SyncService : Service() {
                         if (ev == DELETE_SELF || (path != null && File(d, path).isDirectory)) {
                             handler.post { watch() }
                         }
-                        if (ev == CREATE) return // the file is complete on CLOSE_WRITE
+                        // a file is complete on CLOSE_WRITE; a new folder goes up as it is (an empty one too)
+                        if (ev == CREATE && (path == null || !File(d, path).isDirectory)) return
                     }
                     schedule(DEBOUNCE_MS)
                 }

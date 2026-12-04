@@ -112,6 +112,15 @@
     <string name="cloud_delete">Delete from the cloud</string>
     <string name="cloud_deleted">Deleted from the cloud: %s</string>
     <string name="close">Close</string>
+    <string name="folder_state">From %1$s · files: %2$d · %3$s · on this device: %4$d</string>
+    <string name="folder_open">Open the folder</string>
+    <string name="folder_download">Download everything</string>
+    <string name="folder_delete">Delete the folder from the cloud</string>
+    <string name="folder_delete_title">Delete «%s»?</string>
+    <string name="folder_delete_text">The folder and everything in it (files: %d) are deleted from the cloud, from this device and from your other devices. MEGA keeps deleted files in its rubbish bin for 30 days, GitHub in its history.</string>
+    <string name="folder_downloaded">Downloaded: %d</string>
+    <string name="folder_freed">Space freed, files: %d</string>
+    <string name="folder_kept">Kept (they differ from the cloud): %d</string>
     <string name="cloud_state_local">From %1$s · %2$s · downloaded</string>
     <string name="cloud_state_cloud">From %1$s · %2$s · in the cloud, takes no space</string>
     <string name="cloud_info_path">Path: %s</string>

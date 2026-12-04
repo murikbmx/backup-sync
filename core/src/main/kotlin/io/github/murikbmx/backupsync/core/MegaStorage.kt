@@ -87,6 +87,12 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
             if (rubbish.isNotEmpty()) mega.trash(old.handle, rubbish)
         }
 
+        override fun deleteFolder(path: String) {
+            val handle = folders[path] ?: return
+            if (rubbish.isNotEmpty()) mega.trash(handle, rubbish)
+            folders.keys.removeAll { it == path || it.startsWith("$path/") }
+        }
+
         override fun commit(message: String) {} // every change is applied right away
     }
 

@@ -157,7 +157,7 @@ object AppState {
     fun upload(auto: Boolean = false): Int {
         busy.value = s(if (auto) "auto_sync" else "uploading")
         try {
-            if (localFiles().isEmpty()) {
+            if (engine().nothingToUpload()) {
                 if (!auto) add(s("folder_empty", File(folder.value, platform).path))
                 return 0
             }
@@ -184,6 +184,16 @@ object AppState {
     fun freeUp(path: String) = engine().freeUp(storage(), path)
 
     fun delete(path: String) = engine().delete(storage(), path, "Deleted on $host: $path")
+
+    fun folderInfo(path: String): SyncEngine.FolderInfo = engine().folderInfo(storage(), path)
+
+    fun fetchFolder(path: String): Int = engine().fetchFolder(storage(), Config.password, path)
+
+    fun freeUpFolder(path: String): Pair<Int, Int> = engine().freeUpFolder(storage(), path)
+
+    fun deleteFolder(path: String) = engine().deleteFolder(storage(), path, "Deleted on $host: $path/")
+
+    fun emptyFolders(): Set<String> = engine().emptyFolders()
 
     fun download(password: String?, platforms: Set<String>): Int {
         busy.value = s("importing")
@@ -212,8 +222,10 @@ object AutoSync {
     private var job: kotlinx.coroutines.Job? = null
     @Volatile private var refreshWanted = true
 
+    /** Files of the own subfolder with size and time, and its empty folders: a change means an upload */
     private fun snapshot(): Map<String, Pair<Long, Long>> =
-        AppState.localFiles().mapValues { (_, f) -> f.length() to f.lastModified() }
+        AppState.localFiles().mapValues { (_, f) -> f.length() to f.lastModified() } +
+            AppState.emptyFolders().associateWith { 0L to 0L }
 
     /** Checks the other systems' files at once (the window was opened, the settings changed) */
     fun refreshNow() {
