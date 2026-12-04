@@ -297,6 +297,11 @@ object AppState {
         }
         val discard = ProcessBuilder.Redirect.DISCARD
         if (windows) {
+            // the app quits first, so the installer finds none of its files in use
+            if (SystemIntegration.installMsiThenRestart(file)) {
+                SingleInstance.release()
+                kotlin.system.exitProcess(0)
+            }
             ProcessBuilder("msiexec", "/i", file.absolutePath).redirectOutput(discard).redirectError(discard).start()
             return s("update_started", r.version)
         }

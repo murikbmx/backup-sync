@@ -285,6 +285,45 @@ object SystemIntegration {
         }, "update-watch").apply { isDaemon = true }.start()
     }
 
+    /**
+     * Windows: installs a new version with the app closed. Opening the msi over the running app made the
+     * installer find its files in use and put the update off until a restart, which could leave old and new
+     * files mixed so the app no longer started. So a small script waits for this app to quit, closes any of its
+     * windows still open (a placeholder's), installs the msi with only a progress bar and starts the app again.
+     * True when the script was started: the caller quits at once.
+     */
+    fun installMsiThenRestart(msi: File): Boolean {
+        val exe = launcher ?: return false
+        fun q(text: String) = text.replace("\"", "\"\"")
+        val pid = ProcessHandle.current().pid()
+        val exeName = File(exe).name
+        val log = File(Config.dir, "update.log")
+        val text = buildString {
+            append("' Backup Sync: installs a new version once the app has quit, then starts it again\r\n")
+            append("Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n")
+            append("Set sh = CreateObject(\"WScript.Shell\")\r\n")
+            append("Set wmi = GetObject(\"winmgmts:\\\\.\\root\\cimv2\")\r\n")
+            append("exe = \"${q(exe)}\"\r\n")
+            append("For i = 1 To 120\r\n")
+            append("  If wmi.ExecQuery(\"SELECT ProcessId FROM Win32_Process WHERE ProcessId=$pid\").Count = 0 Then Exit For\r\n")
+            append("  WScript.Sleep 500\r\n")
+            append("Next\r\n")
+            append("sh.Run \"taskkill /F /IM \"\"${q(exeName)}\"\"\", 0, True\r\n")
+            append("WScript.Sleep 1000\r\n")
+            append("sh.Run \"msiexec /i \"\"${q(msi.absolutePath)}\"\" /passive /norestart /l*v \"\"${q(log.absolutePath)}\"\"\", 1, True\r\n")
+            append("If fso.FileExists(exe) Then sh.Run \"\"\"\" & exe & \"\"\"\", 1, False\r\n")
+            append("fso.DeleteFile WScript.ScriptFullName\r\n")
+        }
+        val vbs = File(System.getProperty("java.io.tmpdir"), "backupsync-update.vbs")
+        return runCatching {
+            Config.dir.mkdirs()
+            vbs.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + text.toByteArray(Charsets.UTF_16LE))
+            val discard = ProcessBuilder.Redirect.DISCARD
+            ProcessBuilder("wscript.exe", "//B", "//Nologo", vbs.absolutePath)
+                .redirectInput(ProcessBuilder.Redirect.from(File("NUL"))).redirectOutput(discard).redirectError(discard).start()
+        }.isSuccess
+    }
+
     // -------------------- autostart --------------------
 
     private const val RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
