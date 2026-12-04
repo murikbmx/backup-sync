@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- cloud with up/down arrows, drawn in the 72dp safe zone of the 108dp adaptive icon -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M74,50.5C72.6,42.2 65.4,36 57,36c-6.7,0 -12.5,3.9 -15.3,9.6C34.9,46.3 30,52 30,59c0,7.2 5.8,13 13,13h30c6.1,0 11,-4.9 11,-11c0,-5.8 -4.5,-10.5 -10,-10.5z" />
+    <path
+        android:fillColor="#1F6FEB"
+        android:pathData="M48,50l-6,7h4v8h4v-8h4zM62,67l6,-7h-4v-8h-4v8h-4z" />
+</vector>

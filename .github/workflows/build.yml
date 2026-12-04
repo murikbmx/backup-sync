@@ -1,0 +1,70 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Build release apk
+        run: gradle --no-daemon :app:assembleRelease
+
+      - name: Sign with the own key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
+          BC_URL: https://repo1.maven.org/maven2/org/bouncycastle/bcprov-jdk18on/1.78.1/bcprov-jdk18on-1.78.1.jar
+          BC_SHA256: add5915e6acfc6ab5836e1fd8a5e21c6488536a8c1f21f386eeb3bf280b702d7
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then echo "::error::KEYSTORE_* secrets are not set"; exit 1; fi
+          K="$RUNNER_TEMP/keys"; mkdir -p "$K"
+          base64 -d <<<"$KEYSTORE_BASE64" >"$K/release.bks"
+          curl -fsSL -o "$K/bcprov.jar" "$BC_URL"
+          echo "$BC_SHA256  $K/bcprov.jar" | sha256sum -c -
+          export KS_PASS="$KEYSTORE_PASSWORD"
+          # BKS (the morphe-module key) -> PKCS12 for apksigner
+          keytool -importkeystore -noprompt -srckeystore "$K/release.bks" -srcstoretype BKS \
+            -srcstorepass:env KS_PASS -srckeypass:env KS_PASS -srcalias "$KEYSTORE_ALIAS" \
+            -destkeystore "$K/release.p12" -deststoretype PKCS12 \
+            -deststorepass:env KS_PASS -destkeypass:env KS_PASS -destalias "$KEYSTORE_ALIAS" \
+            -providerpath "$K/bcprov.jar" -provider org.bouncycastle.jce.provider.BouncyCastleProvider
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          OUT="BackupSync-v1.0.${BUILD_NUMBER}.apk"
+          "$BT/zipalign" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk "$OUT"
+          "$BT/apksigner" sign --ks "$K/release.p12" --ks-type PKCS12 --ks-key-alias "$KEYSTORE_ALIAS" \
+            --ks-pass env:KS_PASS --key-pass env:KS_PASS "$OUT"
+          "$BT/apksigner" verify --print-certs "$OUT" | grep -m1 'SHA-256'
+          rm -rf "$K" "$OUT.idsig"
+          echo "APK=$OUT" >>"$GITHUB_ENV"
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v1.0.${BUILD_NUMBER}" "$APK" --title "Backup Sync 1.0.${BUILD_NUMBER}" \
+            --notes "Сборка из ${GITHUB_SHA::7}" --latest
