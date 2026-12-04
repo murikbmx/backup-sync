@@ -130,6 +130,8 @@
     <string name="cloud_folder_actions">Folder actions</string>
     <string name="cloud_on_phone">on the phone</string>
     <string name="cloud_only">in the cloud</string>
+    <string name="cloud_sending">going up…</string>
+    <string name="cloud_wifi">waits for Wi-Fi</string>
     <string name="cloud_add">Add files</string>
     <string name="cloud_added">Added: %1$d, to %2$s. They go up in a few seconds.</string>
     <string name="ok">OK</string>

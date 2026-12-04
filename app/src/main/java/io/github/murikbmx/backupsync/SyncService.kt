@@ -151,13 +151,15 @@ class SyncService : Service() {
         }
         if (!onWifi()) {
             waitingUpload = true
+            SyncLog.setWaitingWifi(true)
             update(str(R.string.waiting_wifi))
             return
         }
         waitingUpload = false
+        SyncLog.setWaitingWifi(false)
         try {
             val n = Sync.upload(this)
-            if (n > 0) SyncLog.add(str(R.string.auto_uploaded, n))
+            if (n > 0) { SyncLog.add(str(R.string.auto_uploaded, n)); SyncLog.changed() }
             update(str(R.string.sync_on))
             clearError()
         } catch (e: Exception) {
@@ -174,7 +176,7 @@ class SyncService : Service() {
         }
         waitingRefresh = false
         try {
-            Sync.refresh(this)
+            if (Sync.refresh(this) > 0) SyncLog.changed()
             clearError()
         } catch (e: Exception) {
             fail(e)

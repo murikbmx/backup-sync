@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
@@ -70,6 +71,10 @@ object SyncLog {
     val lines = mutableStateListOf<String>()
     val lastSync = mutableStateOf("")
     val busy = mutableStateOf<String?>(null)
+    /** Grows whenever the service sent or got something: the Cloud screen reads the storage again */
+    val changes = mutableIntStateOf(0)
+    /** Files wait for Wi-Fi to go up */
+    val waitingWifi = mutableStateOf(false)
 
     fun add(line: String) = main.post {
         lines.add(0, "${time()}  $line")
@@ -78,6 +83,8 @@ object SyncLog {
 
     fun setBusy(title: String?) = main.post { busy.value = title }
     fun setLast(text: String) = main.post { lastSync.value = text }
+    fun changed() = main.post { changes.intValue++ }
+    fun setWaitingWifi(waiting: Boolean) = main.post { waitingWifi.value = waiting }
 
     fun time(): String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 }

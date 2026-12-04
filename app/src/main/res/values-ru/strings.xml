@@ -133,6 +133,8 @@
     <string name="cloud_folder_actions">Действия с папкой</string>
     <string name="cloud_on_phone">на телефоне</string>
     <string name="cloud_only">в облаке</string>
+    <string name="cloud_sending">отправляется…</string>
+    <string name="cloud_wifi">ждёт Wi-Fi</string>
     <string name="cloud_add">Добавить файлы</string>
     <string name="cloud_added">Добавлено: %1$d, в %2$s. Через пару секунд уйдут в облако.</string>
     <string name="ok">OK</string>

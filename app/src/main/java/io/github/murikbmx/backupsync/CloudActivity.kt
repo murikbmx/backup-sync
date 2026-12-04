@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -120,12 +121,20 @@ private fun CloudScreen(onClose: () -> Unit) {
     var newFolder by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    // files of the phone not in the storage yet (just added, or waiting for Wi-Fi): shown at once, marked
+    var pending by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
 
-    LaunchedEffect(reloads) {
+    // again when the service has sent or got something, so an added file loses its mark by itself
+    LaunchedEffect(reloads, SyncLog.changes.intValue) {
         loading = true
         withContext(Dispatchers.IO) {
             runCatching { Sync.index(context) }
-                .onSuccess { index = it }
+                .onSuccess { idx ->
+                    index = idx
+                    pending = runCatching {
+                        Sync.localFiles().filterKeys { it !in idx.files && !it.startsWith(".") }.mapValues { it.value.length() }
+                    }.getOrDefault(emptyMap())
+                }
                 .onFailure { message = cloudErrorText(it); failed = true }
         }
         loading = false
@@ -164,13 +173,17 @@ private fun CloudScreen(onClose: () -> Unit) {
     val idx = index
     val prefix = if (folder.isEmpty()) "" else "$folder/"
     val q = query.trim()
+    val allFiles: Set<String> = idx?.files?.keys.orEmpty() + pending.keys
+    val allFolders: Set<String> = idx?.folders.orEmpty() + pending.keys.flatMap { p ->
+        generateSequence(p.substringBeforeLast('/', "")) { it.substringBeforeLast('/', "") }.takeWhile { it.isNotEmpty() }.toList()
+    }
     val entries: List<Entry> = if (idx == null) emptyList() else if (searching && q.isNotEmpty()) {
         // names that have it, anywhere in the cloud
-        idx.files.keys.filter { it.substringAfterLast('/').contains(q, ignoreCase = true) }.sortedBy { it.lowercase() }.map { Entry(it, false) }
+        allFiles.filter { it.substringAfterLast('/').contains(q, ignoreCase = true) }.sortedBy { it.lowercase() }.map { Entry(it, false) }
     } else {
-        val subfolders = idx.folders.filter { it.startsWith(prefix) && it != folder && '/' !in it.removePrefix(prefix) }
+        val subfolders = allFolders.filter { it.startsWith(prefix) && it != folder && '/' !in it.removePrefix(prefix) }
             .sortedBy { it.lowercase() }
-        val files = idx.files.keys.filter { it.startsWith(prefix) && '/' !in it.removePrefix(prefix) }.sortedBy { it.lowercase() }
+        val files = allFiles.filter { it.startsWith(prefix) && '/' !in it.removePrefix(prefix) }.sortedBy { it.lowercase() }
         subfolders.map { Entry(it, true) } + files.map { Entry(it, false) }
     }
     val folderSet = idx?.folders.orEmpty()
@@ -225,13 +238,15 @@ private fun CloudScreen(onClose: () -> Unit) {
             LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
                 items(entries, key = { (if (it.folder) "d:" else "f:") + it.path }) { e ->
                     val local = !e.folder && File(Sync.dir, e.path).isFile
+                    val sending = !e.folder && e.path in pending
                     var menu by remember { mutableStateOf(false) }
                     ListItem(
-                        modifier = Modifier.clickable { if (e.folder) folder = e.path else openFile = e.path },
+                        modifier = Modifier.clickable(enabled = !sending) { if (e.folder) folder = e.path else openFile = e.path },
                         leadingContent = {
                             Icon(
                                 when {
                                     e.folder -> Icons.Outlined.Folder
+                                    sending -> Icons.Outlined.CloudUpload
                                     local -> Icons.Outlined.Description
                                     else -> Icons.Outlined.Cloud
                                 }, null,
@@ -240,7 +255,13 @@ private fun CloudScreen(onClose: () -> Unit) {
                         headlineContent = { Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                         supportingContent = {
                             if (e.folder) {
-                                Text(str(R.string.cloud_folder_files, idx?.files?.keys?.count { it.startsWith("${e.path}/") } ?: 0))
+                                Text(str(R.string.cloud_folder_files, allFiles.count { it.startsWith("${e.path}/") }))
+                            } else if (sending) {
+                                val where = if (searching && q.isNotEmpty()) e.path.substringBeforeLast('/') + " · " else ""
+                                Text(
+                                    where + cloudSizeText(pending[e.path] ?: -1) + " · " +
+                                        str(if (SyncLog.waitingWifi.value) R.string.cloud_wifi else R.string.cloud_sending),
+                                )
                             } else {
                                 val f = idx?.files?.get(e.path)
                                 val where = if (searching && q.isNotEmpty()) e.path.substringBeforeLast('/') + " · " else ""
@@ -248,7 +269,7 @@ private fun CloudScreen(onClose: () -> Unit) {
                             }
                         },
                         trailingContent = {
-                            run {
+                            if (!sending) run {
                                 Box {
                                     IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, str(R.string.cloud_folder_actions)) }
                                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
