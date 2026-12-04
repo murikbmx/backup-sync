@@ -23,4 +23,6 @@
     <string name="cloud_type">Backup Sync: в облаке</string>
     <string name="cloud_menu_open">Backup Sync…</string>
     <string name="cloud_menu_more">Backup Sync…</string>
+    <string name="no_tray_hint">Здесь нет трея: крестик сворачивает окно, синхронизация продолжает работать. В GNOME трей появляется с расширением AppIndicator (пакет gnome-shell-extension-appindicator).</string>
+    <string name="quit">Выйти</string>
 </resources>

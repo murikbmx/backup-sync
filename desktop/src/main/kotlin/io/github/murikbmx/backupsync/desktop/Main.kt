@@ -323,6 +323,9 @@ fun colors(dark: Boolean): ColorScheme = if (dark) {
     )
 }
 
+/** False on GNOME without the AppIndicator extension: no tray icon, no tray menu */
+val hasTray: Boolean by lazy { runCatching { java.awt.SystemTray.isSupported() }.getOrDefault(false) }
+
 fun main(args: Array<String>) {
     Texts.provider = { key, args2 -> Strings.get(key, *args2) }
     // a placeholder opened in Explorer or the file manager, or an action from its right-click menu
@@ -347,7 +350,12 @@ fun main(args: Array<String>) {
     // started with the system: only the tray icon
     val minimized = "--minimized" in args
     application {
-        var visible by remember { mutableStateOf(!minimized) }
+        // no tray (GNOME without the AppIndicator extension): the window goes to the taskbar instead,
+        // otherwise it could not be opened again
+        val tray = hasTray
+        var visible by remember { mutableStateOf(!minimized || !tray) }
+        val windowState = rememberWindowState(size = DpSize(560.dp, 860.dp))
+        LaunchedEffect(Unit) { if (minimized && !tray) windowState.isMinimized = true }
         val trayScope = rememberCoroutineScope()
         val icon = painterResource("icon.png")
         Tray(
@@ -362,13 +370,13 @@ fun main(args: Array<String>) {
         )
         Window(
             onCloseRequest = {
-                // sync keeps running in the tray
-                visible = false
+                // sync keeps running in the tray (or, without one, in the taskbar)
+                if (tray) visible = false else windowState.isMinimized = true
             },
             visible = visible,
             title = "Backup Sync",
             icon = icon,
-            state = rememberWindowState(size = DpSize(560.dp, 860.dp)),
+            state = windowState,
         ) {
             MaterialTheme(colorScheme = colors(isSystemInDarkTheme())) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
@@ -520,10 +528,12 @@ private fun App() {
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(s("folders_hint_desktop", AppState.platform), style = MaterialTheme.typography.bodySmall, color = on)
-                    Text(s("tray_hint"), style = MaterialTheme.typography.bodySmall, color = on)
+                    Text(s(if (hasTray) "tray_hint" else "no_tray_hint"), style = MaterialTheme.typography.bodySmall, color = on)
                     Row {
                         TextButton(onClick = { openFolder(folder) }) { Text(s("open_folder")) }
                         TextButton(onClick = { chooseFolder() }) { Text(s("change_folder")) }
+                        // without a tray there is no menu with "Quit"
+                        if (!hasTray) TextButton(onClick = { kotlin.system.exitProcess(0) }) { Text(s("quit")) }
                     }
                     if (!configured) {
                         Spacer(Modifier.height(10.dp))

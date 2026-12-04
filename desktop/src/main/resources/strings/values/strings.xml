@@ -23,4 +23,6 @@
     <string name="cloud_type">Backup Sync: in the cloud</string>
     <string name="cloud_menu_open">Backup Sync…</string>
     <string name="cloud_menu_more">Backup Sync…</string>
+    <string name="no_tray_hint">This desktop has no tray: closing the window minimizes it, and sync keeps running. On GNOME, the AppIndicator extension adds the tray (package gnome-shell-extension-appindicator).</string>
+    <string name="quit">Quit</string>
 </resources>
