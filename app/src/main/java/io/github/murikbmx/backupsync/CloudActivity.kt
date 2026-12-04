@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -264,14 +265,8 @@ private fun CloudScreen(onClose: () -> Unit) {
                     ListItem(
                         modifier = Modifier.clickable(enabled = !sending) { if (e.folder) folder = e.path else openFile = e.path },
                         leadingContent = {
-                            Icon(
-                                when {
-                                    e.folder -> Icons.Outlined.Folder
-                                    sending -> Icons.Outlined.CloudUpload
-                                    local -> Icons.Outlined.Description
-                                    else -> Icons.Outlined.Cloud
-                                }, null,
-                            )
+                            if (e.folder) Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { FolderIcon() }
+                            else FileIcon(e.name, if (local) File(Sync.dir, e.path) else null, cloudOnly = !local)
                         },
                         headlineContent = { Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                         supportingContent = {

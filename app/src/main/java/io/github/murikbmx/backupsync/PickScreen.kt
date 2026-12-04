@@ -37,8 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelectAll
@@ -100,10 +98,10 @@ private class Item(val file: File, val folder: Boolean, val size: Long, val modi
     val path: String get() = file.path
 }
 
-private val IMAGE = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "dng")
-private val VIDEO = setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v")
-private fun File.isImage() = extension.lowercase() in IMAGE
-private fun File.isVideo() = extension.lowercase() in VIDEO
+internal val IMAGE = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp", "dng")
+internal val VIDEO = setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v")
+internal fun File.isImage() = extension.lowercase() in IMAGE
+internal fun File.isVideo() = extension.lowercase() in VIDEO
 
 /** Files the picker never offers: the backup folder itself (it would copy into itself) and hidden ones */
 private fun offered(f: File): Boolean {
@@ -246,7 +244,7 @@ internal fun PickScreen(target: String, onClose: () -> Unit, onOther: () -> Unit
                         if (item.folder) {
                             ListItem(
                                 modifier = Modifier.clickable { dir = item.file; searching = false; query = "" },
-                                leadingContent = { Icon(Icons.Outlined.Folder, null) },
+                                leadingContent = { Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { FolderIcon() } },
                                 headlineContent = { Text(item.file.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                                 supportingContent = { Text(where + str(R.string.pick_items, item.count)) },
                             )
@@ -254,7 +252,7 @@ internal fun PickScreen(target: String, onClose: () -> Unit, onOther: () -> Unit
                             val marked = item.path in selected
                             ListItem(
                                 modifier = Modifier.clickable { toggle(item) },
-                                leadingContent = { FileThumb(item.file, 40) },
+                                leadingContent = { FileIcon(item.file.name, item.file, cloudOnly = false) },
                                 headlineContent = { Text(item.file.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                                 supportingContent = { Text(where + cloudSizeText(item.size) + " · " + dateText(item.modified)) },
                                 trailingContent = { Checkbox(marked, { toggle(item) }) },
@@ -294,12 +292,12 @@ private val thumbs = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
     override fun sizeOf(key: String, value: Bitmap) = value.byteCount
 }
 
-/** A picture of a photo or video (a square cell when [dp] is null), an icon for other files */
+/** A picture of a photo or video (a square cell when [dp] is null), the icon of its type for other files */
 @Composable
-private fun FileThumb(file: File, dp: Int?) {
+internal fun FileThumb(file: File, dp: Int?) {
     val modifier = if (dp == null) Modifier.fillMaxSize() else Modifier.size(dp.dp).clip(RoundedCornerShape(6.dp))
     if (!file.isImage() && !file.isVideo()) {
-        Icon(Icons.Outlined.Description, null, modifier = if (dp == null) Modifier.fillMaxSize().padding(24.dp) else Modifier)
+        Box(if (dp == null) Modifier.fillMaxSize() else Modifier.size(dp.dp), contentAlignment = Alignment.Center) { TypeIcon(file.name) }
         return
     }
     val key = file.path + ":" + file.lastModified()
