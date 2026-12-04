@@ -110,18 +110,18 @@ object Sync {
     /** Uploads new and changed files. Files deleted on the phone stay in the repo. Returns the number uploaded. */
     fun upload(context: Context, auto: Boolean = false): Int = synchronized(lock) {
         val prefs = Prefs(context)
-        if (!prefs.configured) throw GitHubException("Не указан репозиторий или токен")
-        if (!hasFilesAccess()) throw IOException("Нет доступа к файлам")
-        SyncLog.setBusy(if (auto) "Автосинхронизация" else "Выгрузка на GitHub")
+        if (!prefs.configured) throw GitHubException(str(R.string.no_repo))
+        if (!hasFilesAccess()) throw IOException(str(R.string.no_files_access))
+        SyncLog.setBusy(str(if (auto) R.string.auto_sync else R.string.uploading))
         try {
             prepareFolder()
             if (prefs.withContacts && contactsAllowed(context)) {
                 val n = Contacts.export(context, File(dir, Contacts.FILE_NAME))
-                if (!auto) SyncLog.add("Контакты сохранены: $n")
+                if (!auto) SyncLog.add(str(R.string.contacts_saved, n))
             }
             val local = localFiles()
             if (local.isEmpty()) {
-                if (!auto) SyncLog.add("Папка $FOLDER пустая")
+                if (!auto) SyncLog.add(str(R.string.folder_empty, FOLDER))
                 return 0
             }
             val gh = GitHub(prefs.token, prefs.repo)
@@ -186,8 +186,8 @@ object Sync {
     /** Downloads files missing or different on the phone. Other local files are kept. Returns the number downloaded. */
     fun download(context: Context, password: String?): Int = synchronized(lock) {
         val prefs = Prefs(context)
-        if (!prefs.configured) throw GitHubException("Не указан репозиторий или токен")
-        SyncLog.setBusy("Импорт с GitHub")
+        if (!prefs.configured) throw GitHubException(str(R.string.no_repo))
+        SyncLog.setBusy(str(R.string.importing))
         try {
             prepareFolder()
             val d = dir
@@ -227,7 +227,7 @@ object Sync {
 
     private fun tooBig(path: String, file: File): Boolean {
         if (file.length() <= MAX_FILE) return false
-        SyncLog.add("⚠ пропущен $path: больше ${MAX_FILE / 1024 / 1024} МБ")
+        SyncLog.add(str(R.string.skipped_big, path, MAX_FILE / 1024 / 1024))
         return true
     }
 
@@ -237,7 +237,7 @@ object Sync {
         tmp.writeBytes(bytes)
         if (!tmp.renameTo(file)) {
             file.delete()
-            if (!tmp.renameTo(file)) throw IOException("Не удалось записать ${file.path}")
+            if (!tmp.renameTo(file)) throw IOException(str(R.string.cant_write, file.path))
         }
     }
 

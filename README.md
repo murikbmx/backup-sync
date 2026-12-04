@@ -1,6 +1,6 @@
 # Backup Sync
 
-Android app (no root) that keeps a backup folder in sync with a private GitHub repo.
+Android app (no root, English and Russian UI) that keeps a backup folder in sync with a private GitHub repo.
 
 - Creates the folder `BackupSync` in the root of the phone storage (`/storage/emulated/0/BackupSync`).
   Put any files there: settings exports of Morphe-patched apps (YouTube, Gboard, Poweramp Equalizer, ...), anything else.

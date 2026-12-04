@@ -110,15 +110,15 @@ class MainActivity : ComponentActivity() {
 }
 
 private fun sizeText(bytes: Long): String = when {
-    bytes >= 1024L * 1024 * 1024 -> "%.1f ГБ".format(bytes / 1024.0 / 1024 / 1024)
-    bytes >= 1024L * 1024 -> "%.1f МБ".format(bytes / 1024.0 / 1024)
-    bytes >= 1024 -> "%.0f КБ".format(bytes / 1024.0)
-    else -> "$bytes Б"
+    bytes >= 1024L * 1024 * 1024 -> str(R.string.size_gb, bytes / 1024.0 / 1024 / 1024)
+    bytes >= 1024L * 1024 -> str(R.string.size_mb, bytes / 1024.0 / 1024)
+    bytes >= 1024 -> str(R.string.size_kb, bytes / 1024.0)
+    else -> str(R.string.size_b, bytes)
 }
 
 private fun errorText(e: Throwable): String = when (e) {
-    is WrongPasswordException -> "Неверный пароль"
-    else -> "Ошибка: ${e.message ?: e.javaClass.simpleName}"
+    is WrongPasswordException -> str(R.string.wrong_password)
+    else -> str(R.string.error, e.message ?: e.javaClass.simpleName)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -178,12 +178,12 @@ private fun App() {
 
     fun upload() = run {
         val n = Sync.upload(context)
-        if (n == 0) "На GitHub уже всё актуально" else "Выгружено файлов: $n"
+        if (n == 0) str(R.string.github_up_to_date) else str(R.string.uploaded_n, n)
     }
 
     fun download(pass: String?) = run {
         val n = Sync.download(context, pass)
-        if (n == 0) "В папке уже всё актуально" else "Скачано файлов: $n"
+        if (n == 0) str(R.string.folder_up_to_date) else str(R.string.downloaded_n, n)
     }
 
     // an encrypted backup asks for the password on every import
@@ -207,7 +207,7 @@ private fun App() {
         if (!granted) {
             withContacts = false
             prefs.withContacts = false
-            scope.launch { snackbar.showSnackbar("Без доступа к контактам они не сохраняются") }
+            scope.launch { snackbar.showSnackbar(str(R.string.contacts_denied)) }
         }
     }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -228,14 +228,14 @@ private fun App() {
     fun restoreContacts() {
         val file = File(Sync.dir, Contacts.FILE_NAME)
         if (!file.isFile) {
-            scope.launch { snackbar.showSnackbar("Нет файла ${Contacts.FILE_NAME}: сначала сделайте импорт с GitHub") }
+            scope.launch { snackbar.showSnackbar(str(R.string.no_vcf, Contacts.FILE_NAME)) }
             return
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
         val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/x-vcard")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { context.startActivity(intent) }
-            .onFailure { scope.launch { snackbar.showSnackbar("Не найдено приложение для импорта контактов") } }
+            .onFailure { scope.launch { snackbar.showSnackbar(str(R.string.no_contacts_app)) } }
     }
 
     if (askPassword) {
@@ -265,7 +265,7 @@ private fun App() {
             item {
                 AnimatedVisibility(visible = busy != null || working) {
                     Column {
-                        Text(busy ?: "Подключение к GitHub", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(busy ?: str(R.string.connecting), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(6.dp))
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
@@ -284,17 +284,17 @@ private fun App() {
                             Icon(Icons.Outlined.Folder, null, tint = on)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("Папка ${Sync.FOLDER}", style = MaterialTheme.typography.titleMedium, color = on)
+                                Text(str(R.string.folder_title, Sync.FOLDER), style = MaterialTheme.typography.titleMedium, color = on)
                                 Text(
-                                    if (filesAccess) "$fileCount файлов · ${sizeText(folderSize)}" else "Нет доступа к памяти",
+                                    if (filesAccess) str(R.string.folder_stats, plural(R.plurals.files, fileCount), sizeText(folderSize)) else str(R.string.no_storage_access),
                                     style = MaterialTheme.typography.bodyMedium, color = on,
                                 )
                             }
-                            if (password.isNotEmpty()) Icon(Icons.Outlined.Lock, "Шифрование", tint = on)
+                            if (password.isNotEmpty()) Icon(Icons.Outlined.Lock, str(R.string.encryption), tint = on)
                         }
                         if (lastSync.isNotEmpty()) {
                             Spacer(Modifier.height(4.dp))
-                            Text("Последняя синхронизация: $lastSync", style = MaterialTheme.typography.bodySmall, color = on)
+                            Text(str(R.string.last_sync, lastSync), style = MaterialTheme.typography.bodySmall, color = on)
                         }
                         Spacer(Modifier.height(20.dp))
                         if (!filesAccess) {
@@ -305,16 +305,16 @@ private fun App() {
                                     )
                                 },
                                 modifier = Modifier.fillMaxWidth().height(56.dp),
-                            ) { Text("Дать доступ к файлам") }
+                            ) { Text(str(R.string.grant_files)) }
                         } else {
                             val enabled = configured && busy == null && !working
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                BigAction("Экспорт", Icons.Outlined.CloudUpload, enabled, Modifier.weight(1f)) { upload() }
-                                BigAction("Импорт", Icons.Outlined.CloudDownload, enabled, Modifier.weight(1f), tonal = true) { startImport() }
+                                BigAction(str(R.string.export), Icons.Outlined.CloudUpload, enabled, Modifier.weight(1f)) { upload() }
+                                BigAction(str(R.string.import_), Icons.Outlined.CloudDownload, enabled, Modifier.weight(1f), tonal = true) { startImport() }
                             }
                             if (!configured) {
                                 Spacer(Modifier.height(10.dp))
-                                Text("Укажите репозиторий и токен ниже", style = MaterialTheme.typography.bodySmall, color = on)
+                                Text(str(R.string.set_repo), style = MaterialTheme.typography.bodySmall, color = on)
                             }
                         }
                     }
@@ -323,12 +323,12 @@ private fun App() {
 
             // auto sync
             item {
-                Section(Icons.Outlined.Sync, "Автосинхронизация") {
+                Section(Icons.Outlined.Sync, str(R.string.auto_sync)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Выгружать изменения сами", style = MaterialTheme.typography.bodyLarge)
+                            Text(str(R.string.auto_title), style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "Новые и изменённые файлы папки уходят на GitHub без кнопки",
+                                str(R.string.auto_hint),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -351,12 +351,12 @@ private fun App() {
 
             // contacts
             item {
-                Section(Icons.Outlined.Contacts, "Контакты") {
+                Section(Icons.Outlined.Contacts, str(R.string.contacts)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Сохранять при экспорте", style = MaterialTheme.typography.bodyLarge)
+                            Text(str(R.string.contacts_title), style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                "в ${Contacts.FILE_NAME} в папке ${Sync.FOLDER}",
+                                str(R.string.contacts_hint, Contacts.FILE_NAME, Sync.FOLDER),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -371,7 +371,7 @@ private fun App() {
                     }
                     Spacer(Modifier.height(12.dp))
                     OutlinedButton(onClick = { restoreContacts() }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Восстановить контакты из файла")
+                        Text(str(R.string.restore_contacts))
                     }
                 }
             }
@@ -381,33 +381,33 @@ private fun App() {
                 Section(Icons.Outlined.Key, "GitHub") {
                     OutlinedTextField(
                         value = repo, onValueChange = { repo = it; prefs.repo = it },
-                        label = { Text("Репозиторий") }, placeholder = { Text("user/backups") },
+                        label = { Text(str(R.string.repo)) }, placeholder = { Text("user/backups") },
                         singleLine = true, modifier = Modifier.fillMaxWidth(),
-                        supportingText = { Text("Лучше приватный") },
+                        supportingText = { Text(str(R.string.repo_hint)) },
                     )
                     Spacer(Modifier.height(4.dp))
                     SecretField(
-                        value = token, onChange = { token = it; prefs.token = it }, label = "Токен",
+                        value = token, onChange = { token = it; prefs.token = it }, label = str(R.string.token),
                         icon = Icons.Outlined.Key, shown = showToken, onToggle = { showToken = !showToken },
-                        hint = "Fine-grained: только этот репозиторий, Contents — Read and write",
+                        hint = str(R.string.token_hint),
                     )
                     Spacer(Modifier.height(4.dp))
                     SecretField(
-                        value = password, onChange = { password = it; prefs.password = it }, label = "Пароль",
+                        value = password, onChange = { password = it; prefs.password = it }, label = str(R.string.password),
                         icon = Icons.Outlined.Password, shown = showPassword, onToggle = { showPassword = !showPassword },
-                        hint = if (password.isEmpty()) "Пусто — файлы без шифрования"
-                        else "Файлы шифруются (AES-256), импорт спросит пароль. Забытый пароль не восстановить",
+                        hint = if (password.isEmpty()) str(R.string.password_empty)
+                        else str(R.string.password_set),
                     )
                     TextButton(onClick = {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/personal-access-tokens/new")))
-                    }) { Text("Создать токен на GitHub") }
+                    }) { Text(str(R.string.create_token)) }
                 }
             }
 
             // activity log
             if (SyncLog.lines.isNotEmpty()) {
                 item {
-                    Section(null, "Журнал") {
+                    Section(null, str(R.string.log)) {
                         SyncLog.lines.take(30).forEachIndexed { i, line ->
                             if (i > 0) HorizontalDivider(Modifier.padding(vertical = 6.dp))
                             Text(
@@ -440,7 +440,7 @@ private fun IntervalPicker(minutes: Int, onPick: (Int) -> Unit) {
         ) {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Интервал", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Text(str(R.string.interval), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
                     Text(SyncService.intervalText(minutes), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
                 }
                 Icon(Icons.Outlined.ExpandMore, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
@@ -471,7 +471,7 @@ private fun SecretField(
         leadingIcon = { Icon(icon, null) },
         trailingIcon = {
             IconButton(onClick = onToggle) {
-                Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, "Показать")
+                Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, str(R.string.show))
             }
         },
         visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
@@ -487,25 +487,25 @@ private fun PasswordDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Outlined.Lock, null) },
-        title = { Text("Бэкап зашифрован") },
+        title = { Text(str(R.string.encrypted_title)) },
         text = {
             Column {
-                Text("Введите пароль, с которым он выгружался")
+                Text(str(R.string.encrypted_text))
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
-                    value = value, onValueChange = { value = it }, label = { Text("Пароль") }, singleLine = true,
+                    value = value, onValueChange = { value = it }, label = { Text(str(R.string.password)) }, singleLine = true,
                     visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     trailingIcon = {
                         IconButton(onClick = { shown = !shown }) {
-                            Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, "Показать")
+                            Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, str(R.string.show))
                         }
                     },
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value.isNotEmpty()) { Text("Импорт") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+        confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value.isNotEmpty()) { Text(str(R.string.import_)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) } },
     )
 }
 

@@ -10,7 +10,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-class WrongPasswordException : Exception("Неверный пароль")
+class WrongPasswordException : Exception(str(R.string.wrong_password))
 
 /**
  * Files encrypted with AES-256-GCM, the key derived from the password with PBKDF2.
@@ -68,7 +68,7 @@ object Crypto {
 
     fun decrypt(data: ByteArray, key: SecretKeySpec): ByteArray {
         if (data.size < MAGIC.size + 12 + 16 || !data.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) {
-            throw IllegalArgumentException("Файл не зашифрован Backup Sync")
+            throw IllegalArgumentException(str(R.string.not_encrypted))
         }
         val iv = data.copyOfRange(MAGIC.size, MAGIC.size + 12)
         val c = Cipher.getInstance("AES/GCM/NoPadding")

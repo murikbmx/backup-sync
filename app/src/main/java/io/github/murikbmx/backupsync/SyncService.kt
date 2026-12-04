@@ -113,17 +113,17 @@ class SyncService : Service() {
             return
         }
         if (!prefs.configured) {
-            update("Не указан репозиторий или токен")
+            update(str(R.string.no_repo))
             return
         }
         try {
             val n = Sync.upload(this, auto = true)
-            if (n > 0) SyncLog.add("Автосинхронизация: выгружено $n")
-            update("Синхронизировано ${prefs.lastSync.removePrefix("↑ ")} · ${intervalText(prefs.interval).lowercase()}")
+            if (n > 0) SyncLog.add(str(R.string.auto_uploaded, n))
+            update(str(R.string.synced_at, prefs.lastSync.removePrefix("↑ "), intervalText(prefs.interval).lowercase()))
         } catch (e: Exception) {
-            val msg = if (e is WrongPasswordException) "Пароль не подходит к бэкапу в репозитории" else e.message ?: e.javaClass.simpleName
-            SyncLog.add("Автосинхронизация: $msg")
-            update("Ошибка: $msg. Повтор через 5 мин")
+            val msg = if (e is WrongPasswordException) str(R.string.password_mismatch) else e.message ?: e.javaClass.simpleName
+            SyncLog.add(str(R.string.auto_error, msg))
+            update(str(R.string.error_retry, msg))
             schedule(RETRY_MS)
         }
     }
@@ -131,7 +131,7 @@ class SyncService : Service() {
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Автосинхронизация", NotificationManager.IMPORTANCE_LOW).apply {
+            NotificationChannel(CHANNEL, str(R.string.auto_sync), NotificationManager.IMPORTANCE_LOW).apply {
                 setShowBadge(false)
             }
         )
@@ -176,11 +176,11 @@ class SyncService : Service() {
         val INTERVALS = listOf(0, 15, 30, 60, 180, 360, 720, 1440)
 
         fun intervalText(minutes: Int): String = when {
-            minutes == 0 -> "Сразу при изменении"
-            minutes < 60 -> "Каждые $minutes мин"
-            minutes == 60 -> "Каждый час"
-            minutes == 1440 -> "Раз в сутки"
-            else -> "Каждые ${minutes / 60} ч"
+            minutes == 0 -> str(R.string.interval_now)
+            minutes < 60 -> str(R.string.interval_min, minutes)
+            minutes == 60 -> str(R.string.interval_hour)
+            minutes == 1440 -> str(R.string.interval_day)
+            else -> str(R.string.interval_hours, minutes / 60)
         }
 
         fun stop(context: Context) {

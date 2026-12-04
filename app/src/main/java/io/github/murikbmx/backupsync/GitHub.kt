@@ -38,11 +38,11 @@ class GitHub(private val token: String, val repo: String) {
                 val msg = runCatching { JSONObject(text).optString("message") }.getOrNull().orEmpty()
                 throw GitHubException(
                     when (code) {
-                        401 -> "GitHub: токен не подходит или истёк (401)"
-                        403 -> "GitHub: нет доступа (403). Токену нужно право Contents: Read and write на $repo. $msg"
-                        404 -> "GitHub: репозиторий $repo не найден или токен не видит его (404)"
-                        409 -> "GitHub: репозиторий пустой, создайте в нём хотя бы README (409)"
-                        else -> "GitHub: ошибка $code. $msg"
+                        401 -> str(R.string.gh_401)
+                        403 -> str(R.string.gh_403, repo, msg)
+                        404 -> str(R.string.gh_404, repo)
+                        409 -> str(R.string.gh_409)
+                        else -> str(R.string.gh_error, code, msg)
                     }
                 )
             }
@@ -62,7 +62,7 @@ class GitHub(private val token: String, val repo: String) {
     /** path -> blob sha of every file in the repo */
     fun files(head: Head): Map<String, String> {
         val res = api("GET", "/git/trees/${head.tree}?recursive=1")
-        if (res.optBoolean("truncated")) throw GitHubException("В репозитории слишком много файлов для одного запроса")
+        if (res.optBoolean("truncated")) throw GitHubException(str(R.string.gh_truncated))
         val out = HashMap<String, String>()
         val items = res.getJSONArray("tree")
         for (i in 0 until items.length()) {
