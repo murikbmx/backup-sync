@@ -20,7 +20,7 @@ Keeps a backup folder in sync with a private GitHub repo or a MEGA cloud. Androi
 - **Auto sync** (optional): uploads right after a file of the own subfolder appears or changes (and, on Android,
   a contact), or every 15 min … 24 h. Android: a foreground service, started again after a reboot.
   Desktop: while the app runs; closing the window keeps it in the tray. It can start with the system.
-- **Drive letter** (Windows): the backup folder shows up in This PC as a drive (B: by default) labelled
+- **Drive letter** (Windows): the backup folder shows up in This PC as a drive (the last free letter, usually Z:) labelled
   "Backup Sync" with the app icon, holding the Android, Windows and Linux folders (`subst`, set again on every start).
 - Files up to 50 MB.
 

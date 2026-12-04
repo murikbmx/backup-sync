@@ -577,7 +577,7 @@ private fun App() {
                                 // letter to use (or "" when turned off) and an error
                                 val (letter, error) = withContext(Dispatchers.IO) {
                                     if (on) {
-                                        val l = SystemIntegration.freeLetters(folder).let { if ("B" in it) "B" else it.lastOrNull() }
+                                        val l = SystemIntegration.freeLetters(folder).lastOrNull() // Z: unless taken
                                         when {
                                             l == null -> old to s("drive_busy", "?")
                                             else -> SystemIntegration.mapDrive(l, folder)?.let { old to it } ?: (l to null)
