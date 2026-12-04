@@ -352,4 +352,77 @@ class CoreTest {
         assertEquals(1, kept.size)
         assertEquals("edited on windows", kept[0].readText())
     }
+
+    @Test
+    fun deletedGoesToTrashAndBack() {
+        for (password in listOf("", "secret")) {
+            val storage = MemoryStorage()
+            val linux = SyncEngine(tempDir(), "Linux", tempDir()) {}
+            linux.prepare()
+            File(linux.dir, "keep.txt").writeText("stays")
+            File(linux.dir, "Docs").mkdirs()
+            File(linux.dir, "Docs/a.txt").writeText("a")
+            linux.upload(storage, password, "test")
+            val winRoot = tempDir()
+            val windows = SyncEngine(winRoot, "Windows", tempDir()) {}
+            windows.prepare()
+            windows.refresh(storage, password)
+            val copy = windows.fetch(storage, password, "Docs/a.txt")
+            windows.upload(storage, password, "test") // notes deletions are tracked from here on
+
+            // deleted on linux: to the trash, and from windows
+            File(linux.dir, "Docs/a.txt").delete()
+            linux.upload(storage, password, "test")
+            assertTrue(linux.index(storage).files.keys == setOf("keep.txt"), "gone from the cloud")
+            val trash = linux.trash(storage)
+            assertEquals(listOf("Docs/a.txt"), trash.map { it.path })
+            windows.refresh(storage, password)
+            assertTrue(!copy.exists(), "gone from the other device")
+
+            // restored from windows: back in the cloud and downloaded there
+            assertEquals(1, windows.restore(storage, password, trash.map { it.id }, "test"))
+            assertEquals("a", copy.readText())
+            assertTrue(linux.trash(storage).isEmpty())
+            linux.upload(storage, password, "test")
+            assertTrue("Docs/a.txt" in linux.index(storage).files, "a restored file is not deleted again")
+
+            // purge
+            windows.delete(storage, "Docs/a.txt", "test")
+            assertEquals(1, linux.trash(storage).size)
+            assertEquals(1, linux.purge(storage, null, "test"))
+            assertTrue(linux.trash(storage).isEmpty())
+        }
+    }
+
+    @Test
+    fun freedUpOrChangedElsewhereIsNotDeleted() {
+        val storage = MemoryStorage()
+        val linux = SyncEngine(tempDir(), "Linux", tempDir()) {}
+        linux.prepare()
+        File(linux.dir, "a.txt").writeText("a")
+        File(linux.dir, "b.txt").writeText("b")
+        File(linux.dir, "c.txt").writeText("c")
+        linux.upload(storage, "", "test")
+        // freed up: a placeholder, not a deletion
+        linux.freeUp(storage, "a.txt")
+        linux.upload(storage, "", "test")
+        assertTrue("a.txt" in linux.index(storage).files)
+        // changed on another device meanwhile: the newer version stays
+        val windows = SyncEngine(tempDir(), "Windows", tempDir()) {}
+        windows.prepare()
+        windows.refresh(storage, "")
+        val wb = windows.fetch(storage, "", "b.txt")
+        wb.writeText("b2")
+        wb.setLastModified(System.currentTimeMillis() + 5000)
+        windows.upload(storage, "", "test")
+        File(linux.dir, "b.txt").delete()
+        linux.upload(storage, "", "test")
+        assertTrue("b.txt" in linux.index(storage).files)
+        assertTrue(linux.trash(storage).isEmpty())
+        // the whole folder emptied: rather a lost disk, nothing is deleted
+        File(linux.dir, "c.txt").delete()
+        File(linux.dir, "a.txt.cloud").delete()
+        linux.upload(storage, "", "test")
+        assertTrue("c.txt" in linux.index(storage).files)
+    }
 }

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Folder
@@ -98,6 +99,11 @@ private class Entry(val path: String, val folder: Boolean) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CloudScreen(onClose: () -> Unit) {
+    var trashOpen by remember { mutableStateOf(false) }
+    if (trashOpen) {
+        TrashScreen { trashOpen = false }
+        return
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var index by remember { mutableStateOf<SyncEngine.CloudIndex?>(null) }
@@ -186,6 +192,7 @@ private fun CloudScreen(onClose: () -> Unit) {
                     actions = {
                         IconButton(onClick = { searching = !searching; query = "" }) { Icon(Icons.Outlined.Search, str(R.string.cloud_search)) }
                         IconButton(onClick = { newFolder = true }, enabled = !working) { Icon(Icons.Outlined.CreateNewFolder, str(R.string.cloud_new_folder)) }
+                        IconButton(onClick = { trashOpen = true }) { Icon(Icons.Outlined.DeleteOutline, str(R.string.trash)) }
                     },
                 )
         },

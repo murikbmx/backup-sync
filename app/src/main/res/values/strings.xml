@@ -108,16 +108,16 @@
     <string name="downloading">Downloading…</string>
     <string name="cloud_gone">%s is no longer in the cloud</string>
     <string name="cloud_delete_title">Delete %s?</string>
-    <string name="cloud_delete_text">It is deleted from the cloud, from this device and from your other devices.</string>
+    <string name="cloud_delete_text">It goes to the trash and from this and your other devices. It can be restored from the trash for 30 days.</string>
     <string name="cloud_delete">Delete from the cloud</string>
-    <string name="cloud_deleted">Deleted from the cloud: %s</string>
+    <string name="cloud_deleted">In the trash: %s</string>
     <string name="close">Close</string>
     <string name="folder_state">Files: %2$d · %3$s · on this device: %4$d</string>
     <string name="folder_open">Open the folder</string>
     <string name="folder_download">Download everything</string>
     <string name="folder_delete">Delete the folder from the cloud</string>
     <string name="folder_delete_title">Delete «%s»?</string>
-    <string name="folder_delete_text">The folder and everything in it (files: %d) are deleted from the cloud, from this device and from your other devices. MEGA keeps deleted files in its rubbish bin for 30 days, GitHub in its history.</string>
+    <string name="folder_delete_text">The folder and everything in it (files: %d) go to the trash and from this and your other devices. They can be restored from the trash for 30 days.</string>
     <string name="folder_downloaded">Downloaded: %d</string>
     <string name="folder_freed">Space freed, files: %d</string>
     <string name="folder_kept">Kept (they differ from the cloud): %d</string>
@@ -154,6 +154,9 @@
     <string name="update_no_file">The release has no file for this system</string>
     <string name="update_started">Installing version %s: the app starts again by itself</string>
     <string name="update_allow">Allow Backup Sync to install apps, then tap Update again</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_latest">Version %s is the latest</string>
+    <string name="update_check_failed">Could not check for updates</string>
     <string name="cloud_state_local">%2$s · on this device</string>
     <string name="cloud_state_cloud">%2$s · in the cloud, takes no space</string>
     <string name="cloud_info_path">Path: %s</string>
@@ -176,4 +179,15 @@
     <string name="cloud_bad_end">a dot or a space at the end</string>
     <string name="cloud_skipped">Could not show %1$s: %2$s</string>
     <string name="cloud_not_synced">%s differs from the copy in the cloud: wait until it is uploaded (or download it again), then free up space</string>
+    <string name="trash">Trash</string>
+    <string name="trash_hint">What is deleted on any device stays here for 30 days, then it is deleted for good.</string>
+    <string name="trash_empty">The trash is empty</string>
+    <string name="trash_restore">Restore</string>
+    <string name="trash_delete">Delete for good</string>
+    <string name="trash_clear">Empty the trash</string>
+    <string name="trash_clear_text">All files in the trash (%d) are deleted for good; they cannot be restored.</string>
+    <string name="trash_cleared">The trash is empty now</string>
+    <string name="trash_restored">Restored: %s</string>
+    <string name="trash_deleted_at">deleted %s</string>
+    <string name="trash_gone">Deleted for good: %s</string>
 </resources>

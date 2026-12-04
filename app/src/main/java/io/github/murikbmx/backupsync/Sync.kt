@@ -183,6 +183,19 @@ object Sync {
     fun delete(context: Context, path: String) =
         engine(context).delete(storage(Prefs(context)), path, "Deleted on ${Build.MODEL}: $path")
 
+    /** What is in the trash of the storage, the newest first */
+    fun trash(context: Context): List<SyncEngine.TrashItem> = engine(context).trash(storage(Prefs(context)))
+
+    /** Puts files of the trash back where they were (they show on the Cloud screen) */
+    fun restore(context: Context, ids: Collection<String>): Int {
+        val prefs = Prefs(context)
+        return engine(context).restore(storage(prefs), prefs.password, ids, "Restored on ${Build.MODEL}")
+    }
+
+    /** Deletes files of the trash for good; all of it if [ids] is null */
+    fun purge(context: Context, ids: Collection<String>?): Int =
+        engine(context).purge(storage(Prefs(context)), ids, "Trash emptied on ${Build.MODEL}")
+
     /** Everything in the storage, for the Cloud screen */
     fun index(context: Context): SyncEngine.CloudIndex = engine(context).index(storage(Prefs(context)))
 

@@ -111,16 +111,16 @@
     <string name="downloading">Скачивание…</string>
     <string name="cloud_gone">%s больше нет в облаке</string>
     <string name="cloud_delete_title">Удалить %s?</string>
-    <string name="cloud_delete_text">Файл удалится из облака, с этого устройства и с других ваших устройств.</string>
+    <string name="cloud_delete_text">Файл уйдёт в корзину и пропадёт с этого и других ваших устройств. Вернуть его можно из корзины в течение 30 дней.</string>
     <string name="cloud_delete">Удалить из облака</string>
-    <string name="cloud_deleted">Удалён из облака: %s</string>
+    <string name="cloud_deleted">В корзине: %s</string>
     <string name="close">Закрыть</string>
     <string name="folder_state">Файлов: %2$d · %3$s · на устройстве: %4$d</string>
     <string name="folder_open">Открыть папку</string>
     <string name="folder_download">Скачать всё</string>
     <string name="folder_delete">Удалить папку из облака</string>
     <string name="folder_delete_title">Удалить «%s»?</string>
-    <string name="folder_delete_text">Папка со всем содержимым (файлов: %d) удалится из облака, с этого устройства и с других твоих устройств. MEGA хранит удалённое в корзине 30 дней, GitHub — в истории.</string>
+    <string name="folder_delete_text">Папка со всем содержимым (файлов: %d) уйдёт в корзину и пропадёт с этого и других ваших устройств. Вернуть можно из корзины в течение 30 дней.</string>
     <string name="folder_downloaded">Скачано: %d</string>
     <string name="folder_freed">Место освобождено, файлов: %d</string>
     <string name="folder_kept">Оставлено (отличаются от облака): %d</string>
@@ -157,6 +157,9 @@
     <string name="update_no_file">В релизе нет файла для этой системы</string>
     <string name="update_started">Ставится версия %s: программа сама запустится снова</string>
     <string name="update_allow">Разреши Backup Sync устанавливать приложения и нажми «Обновить» ещё раз</string>
+    <string name="update_check">Проверить обновления</string>
+    <string name="update_latest">Версия %s последняя</string>
+    <string name="update_check_failed">Не удалось проверить обновления</string>
     <string name="cloud_state_local">%2$s · на устройстве</string>
     <string name="cloud_state_cloud">%2$s · в облаке, место не занимает</string>
     <string name="cloud_info_path">Путь: %s</string>
@@ -179,4 +182,15 @@
     <string name="cloud_bad_end">точку или пробел в конце</string>
     <string name="cloud_skipped">Не удалось показать %1$s: %2$s</string>
     <string name="cloud_not_synced">%s отличается от копии в облаке: дождитесь отправки (или скачайте заново), потом освобождайте место</string>
+    <string name="trash">Корзина</string>
+    <string name="trash_hint">Удалённое на любом устройстве лежит здесь 30 дней, потом удаляется насовсем.</string>
+    <string name="trash_empty">Корзина пуста</string>
+    <string name="trash_restore">Восстановить</string>
+    <string name="trash_delete">Удалить насовсем</string>
+    <string name="trash_clear">Очистить корзину</string>
+    <string name="trash_clear_text">Все файлы в корзине (%d) удалятся насовсем, вернуть их будет нельзя.</string>
+    <string name="trash_cleared">Корзина очищена</string>
+    <string name="trash_restored">Восстановлен: %s</string>
+    <string name="trash_deleted_at">удалён %s</string>
+    <string name="trash_gone">Удалён насовсем: %s</string>
 </resources>

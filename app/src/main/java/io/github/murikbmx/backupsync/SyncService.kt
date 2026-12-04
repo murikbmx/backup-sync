@@ -119,9 +119,9 @@ class SyncService : Service() {
         Sync.prepareFolder()
         val dirs = Sync.ownDir.walkTopDown().filter { it.isDirectory }.toList()
         for (d in dirs) {
-            val o = object : FileObserver(d, CLOSE_WRITE or MOVED_TO or CREATE or DELETE_SELF) {
+            val o = object : FileObserver(d, CLOSE_WRITE or MOVED_TO or CREATE or DELETE_SELF or DELETE or MOVED_FROM) {
                 override fun onEvent(event: Int, path: String?) {
-                    if (path != null && path.endsWith(".part")) return
+                    if (path != null && (path.endsWith(".part") || path.endsWith(".cloud"))) return
                     val ev = event and ALL_EVENTS
                     if (ev == CREATE || ev == DELETE_SELF) {
                         // a new subfolder (or a removed one): watch the new set of folders

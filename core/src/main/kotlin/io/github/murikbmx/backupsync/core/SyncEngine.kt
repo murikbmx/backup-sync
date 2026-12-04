@@ -8,9 +8,9 @@ import java.io.InputStream
 /**
  * Syncs a folder with the backup storage (a GitHub repo or a MEGA folder): one folder, the same on every device,
  * with the folders the user makes in it. Every device uploads what is new or edited on it and gets what changed
- * elsewhere; a file edited on two devices at once is kept twice, never lost. Files deleted locally stay in the
- * storage (deleting from the storage is done on purpose, from the app). With a password, files are stored
- * encrypted as "<path>.enc", see [Crypto].
+ * elsewhere; a file edited on two devices at once is kept twice, never lost. A file deleted here goes to the trash
+ * of the storage (".trash/<time>/<path>", kept [TRASH_DAYS] days, see [trash]) and from the other devices; one
+ * changed elsewhere meanwhile stays. With a password, files are stored encrypted as "<path>.enc", see [Crypto].
  *
  * The first versions had a subfolder per system (Android, Windows, Linux): those are now plain folders in it.
  *
@@ -128,6 +128,12 @@ class SyncEngine(
         fun remove(path: String) {
             json.remove(path)
         }
+        /** Every path it holds */
+        fun paths(): List<String> = json.keys().asSequence().filter { !it.startsWith(".") }.toList()
+        /** Since the version that sends deletions; entries of before may stand for files freed up then */
+        var tracksDeletions: Boolean
+            get() = json.optBoolean(".deletions")
+            set(v) { json.put(".deletions", v) }
         fun save() {
             file.parentFile?.mkdirs()
             file.writeText(json.toString())
@@ -147,7 +153,7 @@ class SyncEngine(
         val state = State(stateDir, storage.stateName)
         if (dropDeletedThere(remote, state) > 0) state.save()
         val batch = storage.begin()
-        var n = 0
+        var n = sendDeletions(remote, state, batch)
         // empty folders: a marker each, never encrypted (it holds nothing)
         for (marker in emptyFolders()) {
             if (marker in remote) continue
@@ -381,6 +387,7 @@ class SyncEngine(
             if (!placeholders || path == null || path !in cloud) { ph.delete(); n++ }
         }
         state.save()
+        purgeOld(storage, remote)
         return n
     }
 
@@ -473,20 +480,163 @@ class SyncEngine(
         }
         writePlaceholder(placeholderOf(path))
         real.delete()
+        // freed, not deleted: no record of it here, or the next upload would take it for a deletion
+        State(stateDir, storage.stateName).apply { remove(path); save() }
         log("☁ $path")
     }
 
-    /** Deletes a file from the storage and from the device */
+    /** Moves a file to the trash of the storage and deletes it from the device */
     fun delete(storage: Storage, path: String, message: String) = synchronized(LOCK) {
         val cf = cloudFiles(storage.list())[path]
         if (cf != null) {
             val batch = storage.begin()
-            batch.delete(cf.stored)
+            batch.move(cf.stored, trashPath(System.currentTimeMillis(), cf.stored), cf.remote)
             batch.commit(message)
         }
+        State(stateDir, storage.stateName).apply { remove(path); save() }
         File(root, path).delete()
         placeholderOf(path).delete()
         log("✕ $path")
+    }
+
+    // -------------------- deletions and the trash --------------------
+
+    /**
+     * Files deleted here since they were last synced: moved to the trash of the storage in [batch], so they go from
+     * the other devices too. Not when the folder is empty altogether (rather a missing disk or a lost folder than
+     * everything deleted), nor for a file changed in the storage meanwhile (that newer version stays and comes back
+     * here). The first time (after an update from a version that did not send deletions) nothing is sent: the
+     * missing files may have been freed up then. Returns the number of files moved to the trash.
+     */
+    private fun sendDeletions(remote: Map<String, Storage.Remote>, state: State, batch: Storage.Batch): Int {
+        if (!state.tracksDeletions) {
+            for (p in state.paths()) if (!File(root, p).exists() && !(p.endsWith("/$KEEP") && File(root, p).parentFile.isDirectory)) state.remove(p)
+            state.tracksDeletions = true
+            return 0
+        }
+        if (nothingToUpload()) return 0
+        val stamp = System.currentTimeMillis()
+        var n = 0
+        for (path in state.paths()) {
+            val stored = state.stored(path) ?: continue
+            if (path.endsWith("/$KEEP")) {
+                // an empty folder deleted here: its marker goes, nothing to keep in the trash
+                if (File(root, path).parentFile.exists()) continue
+                if (stored in remote) { batch.delete(stored); log("✕ ${path.removeSuffix("/$KEEP")}/") }
+                state.remove(path)
+                continue
+            }
+            if (File(root, path).exists() || placeholderOf(path).exists()) continue
+            val r = remote[stored]
+            if (r != null && r.sha == state.remote(path)) {
+                log("✕ $path")
+                batch.move(stored, trashPath(stamp, stored), r)
+                n++
+            }
+            state.remove(path)
+        }
+        return n
+    }
+
+    /** A file in the trash: [path] is where it was ("Docs/a.txt"), [deleted] when (ms) */
+    class TrashItem(val id: String, val path: String, val deleted: Long, val size: Long) {
+        val name: String get() = path.substringAfterLast('/')
+    }
+
+    private fun trashPath(stamp: Long, stored: String) = "$TRASH/$stamp/$stored"
+
+    private fun trashItems(remote: Map<String, Storage.Remote>): List<TrashItem> {
+        val encryptedBackup = remote.containsKey(Crypto.META_FILE)
+        return remote.mapNotNull { (id, r) ->
+            if (!id.startsWith("$TRASH/")) return@mapNotNull null
+            val rest = id.removePrefix("$TRASH/")
+            val stamp = rest.substringBefore('/').toLongOrNull() ?: return@mapNotNull null
+            val stored = rest.substringAfter('/', "")
+            if (stored.isEmpty() || stored.endsWith("/$KEEP")) return@mapNotNull null
+            val encrypted = encryptedBackup && stored.endsWith(Crypto.SUFFIX)
+            val size = if (r.size < 0) -1 else if (encrypted) Crypto.plainSize(r.size) else r.size
+            TrashItem(id, if (encrypted) stored.removeSuffix(Crypto.SUFFIX) else stored, stamp, size)
+        }.sortedByDescending { it.deleted }
+    }
+
+    /** What is in the trash, the newest first */
+    fun trash(storage: Storage): List<TrashItem> = trashItems(storage.list())
+
+    /**
+     * Puts files of the trash back where they were (as "<name> (2)" if that place is taken). A computer downloads
+     * them; the phone ([placeholders] off) shows them on its Cloud screen. Returns the number put back.
+     */
+    fun restore(storage: Storage, password: String, ids: Collection<String>, message: String): Int = synchronized(LOCK) {
+        val remote = storage.list()
+        val items = trashItems(remote).filter { it.id in ids }
+        if (items.isEmpty()) return 0
+        val taken = remote.keys.toMutableSet()
+        val batch = storage.begin()
+        val back = ArrayList<String>()
+        for (item in items) {
+            val stored = item.id.substringAfter('/').substringAfter('/')
+            val suffix = if (stored.endsWith(Crypto.SUFFIX) && stored.removeSuffix(Crypto.SUFFIX) == item.path) Crypto.SUFFIX else ""
+            var path = item.path
+            var i = 2
+            while (path + suffix in taken || File(root, path).exists()) {
+                val name = item.name
+                val dot = name.lastIndexOf('.')
+                val base = if (dot > 0) name.substring(0, dot) else name
+                val ext = if (dot > 0) name.substring(dot) else ""
+                path = (if ('/' in item.path) item.path.substringBeforeLast('/') + "/" else "") + "$base ($i)$ext"
+                i++
+            }
+            taken += path + suffix
+            batch.move(item.id, path + suffix, remote.getValue(item.id))
+            log("↩ $path")
+            back += path
+        }
+        batch.commit(message)
+        dropEmptyTrashFolders(storage, items.map { it.deleted }.toSet(), message)
+        if (placeholders) for (p in back) {
+            try {
+                fetch(storage, password, p)
+            } catch (e: WrongPasswordException) {
+                throw e
+            } catch (e: Exception) {
+                log("✕ $p: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        return back.size
+    }
+
+    /** Deletes files of the trash for good; all of it if [ids] is null. Returns the number deleted. */
+    fun purge(storage: Storage, ids: Collection<String>?, message: String): Int = synchronized(LOCK) {
+        val remote = storage.list()
+        val gone = remote.keys.filter { it.startsWith("$TRASH/") && (ids == null || it in ids) }
+        if (gone.isEmpty()) return 0
+        val batch = storage.begin()
+        gone.forEach(batch::delete)
+        batch.commit(message)
+        dropEmptyTrashFolders(storage, gone.mapNotNull { it.removePrefix("$TRASH/").substringBefore('/').toLongOrNull() }.toSet(), message)
+        return gone.size
+    }
+
+    /** The folders of the trash left empty (MEGA keeps folders; GitHub has none) */
+    private fun dropEmptyTrashFolders(storage: Storage, stamps: Set<Long>, message: String) {
+        val left = storage.list().keys
+        val batch = storage.begin()
+        for (stamp in stamps) if (left.none { it.startsWith("$TRASH/$stamp/") }) batch.deleteFolder("$TRASH/$stamp")
+        batch.commit(message)
+    }
+
+    /** Deletes what has been in the trash longer than [TRASH_DAYS] days */
+    private fun purgeOld(storage: Storage, remote: Map<String, Storage.Remote>) {
+        val limit = System.currentTimeMillis() - TRASH_DAYS * 24L * 60 * 60 * 1000
+        val old = remote.keys.filter {
+            it.startsWith("$TRASH/") && (it.removePrefix("$TRASH/").substringBefore('/').toLongOrNull() ?: Long.MAX_VALUE) < limit
+        }
+        if (old.isEmpty()) return
+        try {
+            purge(storage, old, "Trash: older than $TRASH_DAYS days")
+        } catch (e: Exception) {
+            reportOnce("purge", "✕ $TRASH: ${e.message ?: e.javaClass.simpleName}")
+        }
     }
 
     /**
@@ -579,8 +729,10 @@ class SyncEngine(
             if (!same) { kept++; continue }
             writePlaceholder(placeholderOf(path))
             real.delete()
+            state.remove(path)
             freed++
         }
+        state.save()
         if (freed > 0) log("☁ $folder/ ($freed)")
         return freed to kept
     }
@@ -589,9 +741,16 @@ class SyncEngine(
     fun deleteFolder(storage: Storage, folder: String, message: String) = synchronized(LOCK) {
         require(folder.isNotEmpty() && !folder.startsWith(".")) { folder }
         val batch = storage.begin()
-        storage.list().keys.filter { it.startsWith("$folder/") }.forEach(batch::delete)
+        val stamp = System.currentTimeMillis()
+        for ((stored, r) in storage.list()) {
+            if (!stored.startsWith("$folder/")) continue
+            if (stored.endsWith("/$KEEP")) batch.delete(stored) else batch.move(stored, trashPath(stamp, stored), r)
+        }
         batch.deleteFolder(folder)
         batch.commit(message)
+        val state = State(stateDir, storage.stateName)
+        state.paths().filter { it.startsWith("$folder/") }.forEach(state::remove)
+        state.save()
         File(root, folder).deleteRecursively()
         log("✕ $folder/")
     }
@@ -722,6 +881,10 @@ class SyncEngine(
         /** Ending of a placeholder: a tiny file standing for a file that is only in the storage */
         const val PLACEHOLDER = ".cloud"
         private const val PROGRESS_MIN = 8L * 1024 * 1024
+        /** The trash of the storage: ".trash/<time deleted, ms>/<path as stored>" */
+        const val TRASH = ".trash"
+        /** Days a file stays in the trash */
+        const val TRASH_DAYS = 30
         /** The marker that stands for an empty folder in the storage */
         const val KEEP = ".backupsync-folder"
         private val EMPTY_SHA = GitHub.blobSha(ByteArray(0))

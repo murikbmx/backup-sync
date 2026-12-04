@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -163,10 +164,18 @@ private fun App() {
 
     // a newer release on GitHub: a card at the top, one tap downloads the apk and opens the installer
     var update by remember { mutableStateOf<Updates.Release?>(null) }
-    LaunchedEffect(Unit) {
-        val current = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: return@LaunchedEffect
-        val r = withContext(Dispatchers.IO) { Updates.latest() }
-        if (r != null && Updates.newer(r.version, current)) update = r
+    var checking by remember { mutableStateOf(false) }
+    val current = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() }
+    /** Looks for a newer release; [tell] shows the answer when there is none (the button, not the quiet checks) */
+    fun checkUpdate(tell: Boolean) {
+        if (current == null || checking) return
+        checking = true
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { Updates.latest() }
+            checking = false
+            if (r != null && Updates.newer(r.version, current)) update = r
+            else if (tell) snackbar.showSnackbar(if (r == null) str(R.string.update_check_failed) else str(R.string.update_latest, current))
+        }
     }
     fun installUpdate(r: Updates.Release) {
         if (!context.packageManager.canRequestPackageInstalls()) {
@@ -215,6 +224,7 @@ private fun App() {
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         refresh()
+        checkUpdate(false) // every time the app comes back, not only when it starts
         SyncService.refreshNow(context) // the computers' files, as they are now
     }
 
@@ -271,8 +281,13 @@ private fun App() {
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
             // the installed version beside the name, to see at a glance which one this is
-            val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() }
+            val version = current
             LargeTopAppBar(
+                actions = {
+                    IconButton(onClick = { checkUpdate(true) }, enabled = !checking && !working) {
+                        Icon(Icons.Outlined.SystemUpdate, str(R.string.update_check))
+                    }
+                },
                 title = {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text("Backup Sync")

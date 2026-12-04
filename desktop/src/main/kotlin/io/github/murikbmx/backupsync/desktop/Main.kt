@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Password
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -199,6 +200,14 @@ object AppState {
 
     fun emptyFolders(): Set<String> = engine().emptyFolders()
 
+    fun trash(): List<SyncEngine.TrashItem> = engine().trash(storage())
+
+    /** Puts files of the trash back where they were and downloads them */
+    fun restore(ids: Collection<String>): Int = engine().restore(storage(), Config.password, ids, "Restored on $host")
+
+    /** Deletes files of the trash for good; all of it if [ids] is null */
+    fun purge(ids: Collection<String>?): Int = engine().purge(storage(), ids, "Trash emptied on $host")
+
     fun download(password: String?, platforms: Set<String>): Int {
         busy.value = s("importing")
         try {
@@ -223,19 +232,27 @@ object AppState {
     /** A newer release than this one, once found */
     val update = mutableStateOf<Updates.Release?>(null)
 
-    /** Looks for a new version now and then (every 6 hours) */
+    /** Looks for a new version now and then (every hour) */
     fun watchUpdates(scope: CoroutineScope) {
-        val current = version ?: return
+        version ?: return
         scope.launch(Dispatchers.IO) {
             while (true) {
-                val r = Updates.latest()
-                if (r != null && Updates.newer(r.version, current) && update.value?.version != r.version) {
-                    update.value = r
-                    add(s("update_available", r.version))
-                }
-                delay(6 * 60 * 60_000L)
+                checkUpdate()
+                delay(60 * 60_000L)
             }
         }
+    }
+
+    /** Looks for a new version now; returns what to tell when there is none (the button), null when one is found */
+    fun checkUpdate(): String? {
+        val current = version ?: return null
+        val r = Updates.latest() ?: return s("update_check_failed")
+        if (!Updates.newer(r.version, current)) return s("update_latest", current)
+        if (update.value?.version != r.version) {
+            update.value = r
+            add(s("update_available", r.version))
+        }
+        return null
     }
 
     /**
@@ -372,14 +389,14 @@ fun intervalText(minutes: Int): String = when {
     else -> s("interval_hours", minutes / 60)
 }
 
-private fun sizeText(bytes: Long): String = when {
+internal fun sizeText(bytes: Long): String = when {
     bytes >= 1024L * 1024 * 1024 -> s("size_gb", bytes / 1024.0 / 1024 / 1024)
     bytes >= 1024L * 1024 -> s("size_mb", bytes / 1024.0 / 1024)
     bytes >= 1024 -> s("size_kb", bytes / 1024.0)
     else -> s("size_b", bytes)
 }
 
-private fun errorText(e: Throwable): String = when (e) {
+internal fun errorText(e: Throwable): String = when (e) {
     is WrongPasswordException -> s("wrong_password")
     else -> s("error", e.message ?: e.javaClass.simpleName)
 }
@@ -494,6 +511,8 @@ private fun App() {
     var explorer by remember { mutableStateOf(Config.explorer) }
     var autostart by remember { mutableStateOf(Config.autostart) }
     var working by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
+    var trashOpen by remember { mutableStateOf(false) }
     var storage by remember { mutableStateOf(Config.storage) }
     var megaSession by remember { mutableStateOf(Mega.Session.decode(Config.megaSession)) }
     var megaEmail by remember { mutableStateOf(megaSession?.email ?: "") }
@@ -575,6 +594,8 @@ private fun App() {
         }
     }
 
+    if (trashOpen) TrashDialog { trashOpen = false }
+
     if (askCode) {
         CodeDialog(onDismiss = { askCode = false }, onConfirm = { c -> askCode = false; megaLogin(c) })
     }
@@ -585,11 +606,26 @@ private fun App() {
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(Modifier.padding(start = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
                 Text("Backup Sync", style = MaterialTheme.typography.headlineLarge)
                 // the installed version, to see at a glance which one this is
                 AppState.version?.let {
                     Text(it, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 10.dp, bottom = 6.dp))
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        if (!checking) {
+                            checking = true
+                            scope.launch {
+                                val text = withContext(Dispatchers.IO) { AppState.checkUpdate() }
+                                checking = false
+                                if (text != null) snackbar.showSnackbar(text)
+                            }
+                        }
+                    }, enabled = !checking) {
+                        Icon(Icons.Outlined.SystemUpdate, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(s("update_check"))
+                    }
                 }
             }
 
@@ -639,6 +675,7 @@ private fun App() {
                     Row {
                         TextButton(onClick = { openFolder(folder) }) { Text(s("open_folder")) }
                         TextButton(onClick = { chooseFolder() }) { Text(s("change_folder")) }
+                        TextButton(onClick = { trashOpen = true }, enabled = configured) { Text(s("trash")) }
                         // without a tray there is no menu with "Quit"
                         if (!hasTray) TextButton(onClick = { kotlin.system.exitProcess(0) }) { Text(s("quit")) }
                     }
