@@ -49,7 +49,7 @@
     <string name="grant_files">Allow access to files</string>
     <string name="export">Export</string>
     <string name="import_">Import</string>
-    <string name="set_repo">Enter the repo and the token below</string>
+    <string name="set_repo">Set up the storage below</string>
     <string name="auto_title">Upload changes automatically</string>
     <string name="auto_hint">New and changed files of the folder go to GitHub without a tap</string>
     <string name="contacts">Contacts</string>
@@ -80,4 +80,24 @@
         <item quantity="other">%d contacts already on the phone are skipped</item>
     </plurals>
     <string name="folders_hint">Put the settings exports of this device into %1$s. Import also brings the backups of your other systems into their subfolders.</string>
+    <string name="storage">Storage</string>
+    <string name="storage_github">GitHub</string>
+    <string name="storage_mega">MEGA</string>
+    <string name="mega_email">MEGA email</string>
+    <string name="mega_password">MEGA password</string>
+    <string name="mega_login">Sign in</string>
+    <string name="mega_logout">Sign out</string>
+    <string name="mega_logged_in">Signed in as %s</string>
+    <string name="mega_hint">The backup goes into the BackupSync folder of your MEGA Cloud Drive. The MEGA password is not saved, only the session.</string>
+    <string name="mega_2fa_title">Two-factor authentication</string>
+    <string name="mega_2fa_text">Enter the 6-digit code from your authenticator app</string>
+    <string name="mega_code">Code</string>
+    <string name="mega_wrong_login">MEGA: wrong email or password</string>
+    <string name="mega_2fa_needed">MEGA: the two-factor code is needed</string>
+    <string name="mega_session_expired">MEGA: the session has expired, sign in again</string>
+    <string name="mega_quota">MEGA: transfer quota exceeded, try again later</string>
+    <string name="mega_full">MEGA: the cloud is full</string>
+    <string name="mega_error">MEGA: error %d</string>
+    <string name="mega_mac">MEGA: %s is damaged (MAC check failed)</string>
+    <string name="signing_in">Signing in to MEGA</string>
 </resources>

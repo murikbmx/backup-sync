@@ -1,6 +1,6 @@
 # Backup Sync
 
-Keeps a backup folder in sync with a private GitHub repo. Android (no root), Linux and Windows; English and Russian UI.
+Keeps a backup folder in sync with a private GitHub repo or a MEGA cloud. Android (no root), Linux and Windows; English and Russian UI.
 
 - The folder `BackupSync` has a subfolder per system: `Android`, `Windows`, `Linux` (all three on every device,
   and the same in the repo). On Android it is `/storage/emulated/0/BackupSync`, on a computer `~/BackupSync`
@@ -21,7 +21,13 @@ Keeps a backup folder in sync with a private GitHub repo. Android (no root), Lin
   Desktop: while the app runs; closing the window keeps it in the tray.
 - Files up to 50 MB.
 
-## Setup
+## Storage
+- **GitHub**: a private repo; every export is a commit, so the history of every file is kept.
+- **MEGA**: the folder `BackupSync` of the Cloud Drive (MEGA encrypts it end to end). Sign in with email, password
+  and the 2FA code if it is on; only the session is kept, not the password. A replaced file goes to the rubbish bin
+  (kept there for 30 days). The MEGA protocol is implemented in `core/Mega.kt` (no SDK).
+
+## Setup (GitHub)
 1. A private repo for the backups with at least one commit (e.g. a README).
 2. A fine-grained token: https://github.com/settings/personal-access-tokens/new —
    repository access: only that repo, permission **Contents: Read and write**.

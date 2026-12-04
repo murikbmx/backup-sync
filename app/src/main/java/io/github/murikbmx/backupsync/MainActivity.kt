@@ -1,5 +1,7 @@
 package io.github.murikbmx.backupsync
 
+import io.github.murikbmx.backupsync.core.Mega
+import io.github.murikbmx.backupsync.core.MegaException
 import io.github.murikbmx.backupsync.core.WrongPasswordException
 import android.Manifest
 import android.content.Intent
@@ -32,6 +34,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Contacts
@@ -60,6 +63,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -146,7 +152,13 @@ private fun App() {
     var showPassword by remember { mutableStateOf(false) }
     var askPassword by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
-    val configured = token.isNotBlank() && repo.contains('/')
+    var storage by remember { mutableStateOf(prefs.storage) }
+    var megaSession by remember { mutableStateOf(Mega.Session.decode(prefs.megaSession)) }
+    var megaEmail by remember { mutableStateOf(megaSession?.email ?: "") }
+    var megaPassword by remember { mutableStateOf("") }
+    var showMegaPassword by remember { mutableStateOf(false) }
+    var askCode by remember { mutableStateOf(false) }
+    val configured = if (storage == "mega") megaSession != null else token.isNotBlank() && repo.contains('/')
 
     LaunchedEffect(Unit) { if (SyncLog.lastSync.value.isEmpty()) SyncLog.setLast(prefs.lastSync) }
 
@@ -266,6 +278,36 @@ private fun App() {
                 .onFailure { snackbar.showSnackbar(str(R.string.no_contacts_app)) }
             if (skipped > 0) snackbar.showSnackbar(plural(R.plurals.contacts_skipped, skipped))
         }
+    }
+
+    fun megaLogin(code: String?) {
+        if (working) return
+        working = true
+        scope.launch {
+            val error = try {
+                withContext(Dispatchers.IO) { Sync.megaLogin(context, megaEmail, megaPassword, code) }
+                null
+            } catch (e: MegaException) {
+                if (e.code == -26) "2fa" else e.message
+            } catch (e: Exception) {
+                errorText(e)
+            }
+            working = false
+            when (error) {
+                null -> {
+                    megaSession = Mega.Session.decode(prefs.megaSession)
+                    megaPassword = ""
+                    SyncLog.add(str(R.string.mega_logged_in, megaEmail))
+                    if (prefs.autoSync) SyncService.restart(context)
+                }
+                "2fa" -> askCode = true
+                else -> snackbar.showSnackbar(error)
+            }
+        }
+    }
+
+    if (askCode) {
+        CodeDialog(onDismiss = { askCode = false }, onConfirm = { c -> askCode = false; megaLogin(c) })
     }
 
     if (askPassword) {
@@ -412,31 +454,79 @@ private fun App() {
                 }
             }
 
-            // GitHub settings
+            // storage: GitHub or MEGA, and the backup password
             item {
-                Section(Icons.Outlined.Key, "GitHub") {
-                    OutlinedTextField(
-                        value = repo, onValueChange = { repo = it; prefs.repo = it },
-                        label = { Text(str(R.string.repo)) }, placeholder = { Text("user/backups") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth(),
-                        supportingText = { Text(str(R.string.repo_hint)) },
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    SecretField(
-                        value = token, onChange = { token = it; prefs.token = it }, label = str(R.string.token),
-                        icon = Icons.Outlined.Key, shown = showToken, onToggle = { showToken = !showToken },
-                        hint = str(R.string.token_hint),
-                    )
-                    Spacer(Modifier.height(4.dp))
+                Section(Icons.Outlined.Cloud, str(R.string.storage)) {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf("github" to R.string.storage_github, "mega" to R.string.storage_mega).forEachIndexed { i, (id, label) ->
+                            SegmentedButton(
+                                selected = storage == id,
+                                onClick = {
+                                    storage = id
+                                    prefs.storage = id
+                                    if (prefs.autoSync) SyncService.restart(context)
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(i, 2),
+                            ) { Text(str(label)) }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    if (storage == "github") {
+                        OutlinedTextField(
+                            value = repo, onValueChange = { repo = it; prefs.repo = it },
+                            label = { Text(str(R.string.repo)) }, placeholder = { Text("user/backups") },
+                            singleLine = true, modifier = Modifier.fillMaxWidth(),
+                            supportingText = { Text(str(R.string.repo_hint)) },
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        SecretField(
+                            value = token, onChange = { token = it; prefs.token = it }, label = str(R.string.token),
+                            icon = Icons.Outlined.Key, shown = showToken, onToggle = { showToken = !showToken },
+                            hint = str(R.string.token_hint),
+                        )
+                        TextButton(onClick = {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/personal-access-tokens/new")))
+                        }) { Text(str(R.string.create_token)) }
+                    } else {
+                        val session = megaSession
+                        if (session != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(str(R.string.mega_logged_in, session.email), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    prefs.megaSession = ""
+                                    megaSession = null
+                                }) { Text(str(R.string.mega_logout)) }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = megaEmail, onValueChange = { megaEmail = it },
+                                label = { Text(str(R.string.mega_email)) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            SecretField(
+                                value = megaPassword, onChange = { megaPassword = it }, label = str(R.string.mega_password),
+                                icon = Icons.Outlined.Key, shown = showMegaPassword, onToggle = { showMegaPassword = !showMegaPassword },
+                                hint = "",
+                            )
+                            Button(
+                                onClick = { megaLogin(null) },
+                                enabled = megaEmail.contains('@') && megaPassword.isNotEmpty() && !working,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(str(R.string.mega_login)) }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(str(R.string.mega_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(12.dp))
                     SecretField(
                         value = password, onChange = { password = it; prefs.password = it }, label = str(R.string.password),
                         icon = Icons.Outlined.Password, shown = showPassword, onToggle = { showPassword = !showPassword },
                         hint = if (password.isEmpty()) str(R.string.password_empty)
                         else str(R.string.password_set),
                     )
-                    TextButton(onClick = {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/personal-access-tokens/new")))
-                    }) { Text(str(R.string.create_token)) }
                 }
             }
 
@@ -513,6 +603,29 @@ private fun SecretField(
         visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         supportingText = { Text(hint) },
+    )
+}
+
+@Composable
+private fun CodeDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var value by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.Lock, null) },
+        title = { Text(str(R.string.mega_2fa_title)) },
+        text = {
+            Column {
+                Text(str(R.string.mega_2fa_text))
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = value, onValueChange = { v -> value = v.filter { it.isDigit() }.take(6) },
+                    label = { Text(str(R.string.mega_code)) }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value.length == 6) { Text(str(R.string.mega_login)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) } },
     )
 }
 

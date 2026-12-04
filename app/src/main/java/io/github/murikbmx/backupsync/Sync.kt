@@ -10,6 +10,10 @@ import android.os.Looper
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
+import io.github.murikbmx.backupsync.core.GitHubStorage
+import io.github.murikbmx.backupsync.core.Mega
+import io.github.murikbmx.backupsync.core.MegaStorage
+import io.github.murikbmx.backupsync.core.Storage
 import io.github.murikbmx.backupsync.core.SyncEngine
 import java.io.File
 import io.github.murikbmx.backupsync.core.GitHubException
@@ -43,7 +47,18 @@ class Prefs(context: Context) {
         get() = p.getString("last", "") ?: ""
         set(v) = p.edit().putString("last", v).apply()
 
-    val configured get() = token.isNotBlank() && repo.contains('/')
+    /** "github" or "mega" */
+    var storage: String
+        get() = p.getString("storage", "github") ?: "github"
+        set(v) = p.edit().putString("storage", v).apply()
+    /** MEGA session (sid + master key), not the password */
+    var megaSession: String
+        get() = p.getString("mega", "") ?: ""
+        set(v) = p.edit().putString("mega", v).apply()
+
+    val configured
+        get() = if (storage == "mega") Mega.Session.decode(megaSession) != null
+        else token.isNotBlank() && repo.contains('/')
 }
 
 /** Log and status shared by the screen and the background service */
@@ -90,7 +105,25 @@ object Sync {
 
     fun localFiles(): Map<String, File> = engine().localFiles()
 
-    private fun settings(prefs: Prefs) = SyncEngine.Settings(prefs.token, prefs.repo, prefs.password)
+    private fun storage(prefs: Prefs): Storage {
+        if (!prefs.configured) throw GitHubException(str(R.string.no_repo))
+        if (prefs.storage == "mega") {
+            val session = Mega.Session.decode(prefs.megaSession)!!
+            return MegaStorage(Mega(session), session.email)
+        }
+        return GitHubStorage(prefs.token, prefs.repo)
+    }
+
+    /** Signs in to MEGA and keeps the session; throws a MegaException with code -26 when the 2FA code is needed */
+    fun megaLogin(context: Context, email: String, password: String, code: String?) {
+        SyncLog.setBusy(str(R.string.signing_in))
+        try {
+            val session = Mega().login(email, password, code)
+            Prefs(context).megaSession = session.encode()
+        } finally {
+            SyncLog.setBusy(null)
+        }
+    }
 
     private fun now(): String = SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date())
 
@@ -113,7 +146,7 @@ object Sync {
                 if (!auto) SyncLog.add(str(R.string.folder_empty, "$FOLDER/$PLATFORM"))
                 return 0
             }
-            val n = engine(context).upload(settings(prefs), "Backup from ${Build.MODEL}, ${now()}")
+            val n = engine(context).upload(storage(prefs), prefs.password, "Backup from ${Build.MODEL}, ${now()}")
             finish(prefs, "↑ ${now()}")
             return n
         } finally {
@@ -122,7 +155,7 @@ object Sync {
     }
 
     /** True if the repo holds encrypted files: importing needs the password */
-    fun isEncrypted(context: Context): Boolean = engine(context).isEncrypted(settings(Prefs(context)))
+    fun isEncrypted(context: Context): Boolean = engine(context).isEncrypted(storage(Prefs(context)))
 
     /** Downloads files missing or different on the phone. Returns the number downloaded. */
     fun download(context: Context, password: String?): Int {
@@ -130,7 +163,7 @@ object Sync {
         SyncLog.setBusy(str(R.string.importing))
         try {
             prepareFolder()
-            val n = engine(context).download(settings(prefs), password)
+            val n = engine(context).download(storage(prefs), password)
             finish(prefs, "↓ ${now()}")
             return n
         } finally {

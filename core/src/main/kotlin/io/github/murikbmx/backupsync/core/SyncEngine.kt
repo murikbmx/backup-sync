@@ -5,13 +5,13 @@ import java.io.File
 import java.io.IOException
 
 /**
- * Syncs a folder with the backup repo. The folder and the repo have one subfolder per system
- * (Android, Windows, Linux): a device uploads only the subfolder of its own [platform] and downloads all of them.
- * Uploads add or replace files (files deleted locally stay in the repo), downloads fetch what is missing
+ * Syncs a folder with the backup storage (a GitHub repo or a MEGA folder). Both have one subfolder per system
+ * (Android, Windows, Linux): a device uploads only the subfolder of its own [platform] and downloads the chosen ones.
+ * Uploads add or replace files (files deleted locally stay in the backup), downloads fetch what is missing
  * or different (other local files stay). With a password, files are stored encrypted as "<path>.enc", see [Crypto].
  *
  * @param root the local backup folder, holding the Android, Windows and Linux subfolders
- * @param stateDir where the per-repo sync state is kept (hashes of what was last synced)
+ * @param stateDir where the sync state is kept (hashes of what was last synced)
  */
 class SyncEngine(
     private val root: File,
@@ -31,11 +31,7 @@ class SyncEngine(
         }
     }
 
-    class Settings(val token: String, val repo: String, val password: String) {
-        val configured get() = token.isNotBlank() && repo.contains('/')
-    }
-
-    /** Files of the own subfolder, by their path in the repo ("Android/contacts.vcf") */
+    /** Files of the own subfolder, by their path in the backup ("Android/contacts.vcf") */
     fun localFiles(): Map<String, File> {
         val d = dir
         if (!d.isDirectory) return emptyMap()
@@ -45,11 +41,11 @@ class SyncEngine(
     }
 
     /**
-     * What was last synced, per local path: hash of the plain file and blob sha of its encrypted copy in the repo.
+     * What was last synced, per local path: hash of the plain file and hash of its encrypted copy in the backup.
      * Encrypted copies differ on every upload (random IV), so plain hashes are compared through this.
      */
-    private class State(stateDir: File, repo: String) {
-        private val file = File(stateDir, "state-" + repo.replace('/', '_') + ".json")
+    private class State(stateDir: File, name: String) {
+        private val file = File(stateDir, "$name.json")
         private val json = runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() }
         fun plain(path: String): String? = json.optJSONObject(path)?.optString("plain")
         fun remote(path: String): String? = json.optJSONObject(path)?.optString("remote")
@@ -63,105 +59,99 @@ class SyncEngine(
     }
 
     /** Returns the number of files uploaded; 0 if everything is up to date or the folder is empty */
-    fun upload(s: Settings, message: String): Int = synchronized(LOCK) {
-        if (!s.configured) throw GitHubException(t("no_repo"))
+    fun upload(storage: Storage, password: String, message: String): Int = synchronized(LOCK) {
         prepare()
         val local = localFiles()
         if (local.isEmpty()) return 0
-        val gh = GitHub(s.token, s.repo)
-        val head = gh.head()
-        val remote = gh.files(head)
-        val entries = ArrayList<GitHub.Entry>()
+        val remote = storage.list()
+        val batch = storage.begin()
 
-        if (s.password.isEmpty()) {
+        if (password.isEmpty()) {
+            var n = 0
             for ((path, file) in local) {
-                if (remote[path] == GitHub.blobSha(file)) continue
+                if (remote[path]?.sha == GitHub.blobSha(file)) continue
                 if (tooBig(path, file)) continue
                 log("↑ $path")
-                entries += GitHub.Entry(path, gh.createBlob(file.readBytes()))
+                batch.put(path, file.readBytes())
+                n++
             }
-            val n = entries.size
-            entries += legacy(remote, local.keys)
-            if (entries.isNotEmpty()) gh.commit(head, entries, message)
+            legacy(remote, local.keys).forEach(batch::delete)
+            batch.commit(message)
             return n
         }
 
-        val metaSha = remote[Crypto.META_FILE]
-        val key = if (metaSha != null) {
-            // the password must be the one the repo was encrypted with
-            Crypto.key(s.password, gh.blob(metaSha).decodeToString())
+        val meta = remote[Crypto.META_FILE]
+        val key = if (meta != null) {
+            // the password must be the one the backup was encrypted with
+            Crypto.key(password, storage.read(meta).decodeToString())
         } else {
-            Crypto.newKey(s.password).also {
-                entries += GitHub.Entry(Crypto.META_FILE, gh.createBlob(it.meta.toString(2).toByteArray()))
-            }
+            Crypto.newKey(password).also { batch.put(Crypto.META_FILE, it.meta.toString(2).toByteArray()) }
         }
-        val state = State(stateDir, s.repo)
-        val done = ArrayList<Triple<String, String, String>>()
+        val state = State(stateDir, storage.stateName)
+        var n = 0
         for ((path, file) in local) {
             val plain = GitHub.blobSha(file)
             val remotePath = path + Crypto.SUFFIX
-            if (state.plain(path) == plain && remote[remotePath] != null && remote[remotePath] == state.remote(path)) continue
+            val stored = remote[remotePath]?.sha
+            if (state.plain(path) == plain && stored != null && stored == state.remote(path)) continue
             if (tooBig(path, file)) continue
             log("↑ $path 🔒")
-            val sha = gh.createBlob(Crypto.encrypt(file.readBytes(), key.spec))
-            entries += GitHub.Entry(remotePath, sha)
-            done += Triple(path, plain, sha)
+            val bytes = Crypto.encrypt(file.readBytes(), key.spec)
+            batch.put(remotePath, bytes)
+            state.put(path, plain, GitHub.blobSha(bytes))
+            n++
         }
-        entries += legacy(remote, local.keys.map { it + Crypto.SUFFIX }.toSet())
-        if (entries.isEmpty()) return 0
-        gh.commit(head, entries, message)
-        done.forEach { (p, plain, sha) -> state.put(p, plain, sha) }
+        legacy(remote, local.keys.map { it + Crypto.SUFFIX }.toSet()).forEach(batch::delete)
+        batch.commit(message)
         state.save()
-        return done.size
+        return n
     }
 
     /**
-     * Removals of files that the first versions kept in the root of the repo,
-     * once the own subfolder holds them (after the move done by [prepare])
+     * Files that the first versions kept in the root of the repo, once the own subfolder holds them
+     * (after the move done by [prepare])
      */
-    private fun legacy(remote: Map<String, String>, uploaded: Set<String>): List<GitHub.Entry> =
+    private fun legacy(remote: Map<String, Storage.Remote>, uploaded: Set<String>): List<String> =
         remote.keys
             .filter { p -> '/' !in p && p != "README.md" && p != Crypto.META_FILE }
             .filter { p -> "$platform/$p" in uploaded || "$platform/$p" in remote }
-            .map { GitHub.Entry(it, null) }
 
-    /** True if the repo holds encrypted files: downloading needs the password */
-    fun isEncrypted(s: Settings): Boolean {
-        if (!s.configured) throw GitHubException(t("no_repo"))
-        val gh = GitHub(s.token, s.repo)
-        return gh.files(gh.head()).containsKey(Crypto.META_FILE)
-    }
+    /** True if the backup holds encrypted files: downloading needs the password */
+    fun isEncrypted(storage: Storage): Boolean = storage.list().containsKey(Crypto.META_FILE)
 
-    /** Returns the number of files downloaded. [password] is needed only for an encrypted repo. */
-    fun download(s: Settings, password: String?): Int = synchronized(LOCK) {
-        if (!s.configured) throw GitHubException(t("no_repo"))
+    /**
+     * Returns the number of files downloaded. [password] is needed only for an encrypted backup.
+     * [platforms]: the subfolders to download (all by default).
+     */
+    fun download(storage: Storage, password: String?, platforms: Set<String> = PLATFORMS.toSet()): Int = synchronized(LOCK) {
         prepare()
-        val gh = GitHub(s.token, s.repo)
-        val remote = gh.files(gh.head())
-        val key = remote[Crypto.META_FILE]?.let { metaSha ->
+        val remote = storage.list()
+        val key = remote[Crypto.META_FILE]?.let { meta ->
             if (password.isNullOrEmpty()) throw WrongPasswordException()
-            Crypto.key(password, gh.blob(metaSha).decodeToString())
+            Crypto.key(password, storage.read(meta).decodeToString())
         }
-        val state = State(stateDir, s.repo)
+        val state = State(stateDir, storage.stateName)
         val rootPath = root.canonicalPath + File.separator
         var n = 0
-        for ((remotePath, sha) in remote) {
+        for ((remotePath, stored) in remote) {
             if (remotePath == "README.md" || remotePath == Crypto.META_FILE) continue
             val encrypted = remotePath.endsWith(Crypto.SUFFIX) && key != null
             val path = if (encrypted) remotePath.removeSuffix(Crypto.SUFFIX) else remotePath
-            // every subfolder comes down; files the first versions kept in the root go to the own one
+            // files the first versions kept in the root go to the own subfolder
+            val sub = if ('/' in path) path.substringBefore('/') else platform
+            if (sub in PLATFORMS && sub !in platforms) continue
             val file = if ('/' in path) File(root, path) else File(dir, path)
             if (!file.canonicalPath.startsWith(rootPath)) continue
             if (file.isFile) {
                 val local = GitHub.blobSha(file)
-                if (!encrypted && local == sha) continue
-                if (encrypted && state.remote(path) == sha && state.plain(path) == local) continue
+                if (!encrypted && local == stored.sha) continue
+                if (encrypted && state.remote(path) == stored.sha && state.plain(path) == local) continue
             }
             log("↓ $path" + if (encrypted) " 🔓" else "")
-            val data = gh.blob(sha)
+            val data = storage.read(stored)
             val bytes = if (encrypted) Crypto.decrypt(data, key!!.spec) else data
             write(file, bytes)
-            if (encrypted) state.put(path, GitHub.blobSha(bytes), sha)
+            if (encrypted) state.put(path, GitHub.blobSha(bytes), stored.sha)
             n++
         }
         state.save()

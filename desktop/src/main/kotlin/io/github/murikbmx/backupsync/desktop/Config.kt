@@ -53,5 +53,16 @@ object Config {
         get() = get("last", "")
         set(v) = set("last", v)
 
-    val configured get() = token.isNotBlank() && repo.contains('/')
+    /** "github" or "mega" */
+    var storage: String
+        get() = get("storage", "github")
+        set(v) = set("storage", v)
+    /** MEGA session (sid + master key), not the password */
+    var megaSession: String
+        get() = get("mega", "")
+        set(v) = set("mega", v)
+
+    val configured
+        get() = if (storage == "mega") io.github.murikbmx.backupsync.core.Mega.Session.decode(megaSession) != null
+        else token.isNotBlank() && repo.contains('/')
 }

@@ -48,7 +48,7 @@
     <string name="grant_files">Дать доступ к файлам</string>
     <string name="export">Экспорт</string>
     <string name="import_">Импорт</string>
-    <string name="set_repo">Укажите репозиторий и токен ниже</string>
+    <string name="set_repo">Настройте хранилище ниже</string>
     <string name="auto_title">Выгружать изменения сами</string>
     <string name="auto_hint">Новые и изменённые файлы папки уходят на GitHub без кнопки</string>
     <string name="contacts">Контакты</string>
@@ -83,4 +83,24 @@
         <item quantity="other">Пропущено %d контакта: уже есть на телефоне</item>
     </plurals>
     <string name="folders_hint">Экспорты настроек этого устройства кладите в %1$s. Импорт скачивает и бэкапы других систем в их подпапки.</string>
+    <string name="storage">Хранилище</string>
+    <string name="storage_github">GitHub</string>
+    <string name="storage_mega">MEGA</string>
+    <string name="mega_email">Email MEGA</string>
+    <string name="mega_password">Пароль MEGA</string>
+    <string name="mega_login">Войти</string>
+    <string name="mega_logout">Выйти</string>
+    <string name="mega_logged_in">Вход выполнен: %s</string>
+    <string name="mega_hint">Бэкап хранится в папке BackupSync облака MEGA. Пароль MEGA не сохраняется, только сессия.</string>
+    <string name="mega_2fa_title">Двухфакторная защита</string>
+    <string name="mega_2fa_text">Введите 6-значный код из приложения-аутентификатора</string>
+    <string name="mega_code">Код</string>
+    <string name="mega_wrong_login">MEGA: неверный email или пароль</string>
+    <string name="mega_2fa_needed">MEGA: нужен код двухфакторной защиты</string>
+    <string name="mega_session_expired">MEGA: сессия истекла, войдите заново</string>
+    <string name="mega_quota">MEGA: превышен лимит трафика, попробуйте позже</string>
+    <string name="mega_full">MEGA: облако заполнено</string>
+    <string name="mega_error">MEGA: ошибка %d</string>
+    <string name="mega_mac">MEGA: файл %s повреждён (не сошлась проверка MAC)</string>
+    <string name="signing_in">Вход в MEGA</string>
 </resources>

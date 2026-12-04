@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -36,6 +37,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,6 +47,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -79,6 +84,12 @@ import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import io.github.murikbmx.backupsync.core.GitHubException
+import io.github.murikbmx.backupsync.core.GitHubStorage
+import io.github.murikbmx.backupsync.core.Mega
+import io.github.murikbmx.backupsync.core.MegaException
+import io.github.murikbmx.backupsync.core.MegaStorage
+import io.github.murikbmx.backupsync.core.Storage
 import io.github.murikbmx.backupsync.core.SyncEngine
 import io.github.murikbmx.backupsync.core.Texts
 import io.github.murikbmx.backupsync.core.WrongPasswordException
@@ -118,7 +129,24 @@ object AppState {
     private fun engine() = SyncEngine(folder.value, platform, Config.dir) { add(it) }
 
     fun prepare() = engine().prepare()
-    private fun settings() = SyncEngine.Settings(Config.token, Config.repo, Config.password)
+    private fun storage(): Storage {
+        if (!Config.configured) throw GitHubException(s("no_repo"))
+        if (Config.storage == "mega") {
+            val session = Mega.Session.decode(Config.megaSession)!!
+            return MegaStorage(Mega(session), session.email)
+        }
+        return GitHubStorage(Config.token, Config.repo)
+    }
+
+    /** Throws a MegaException with code -26 when the 2FA code is needed */
+    fun megaLogin(email: String, password: String, code: String?) {
+        busy.value = s("signing_in")
+        try {
+            Config.megaSession = Mega().login(email, password, code).encode()
+        } finally {
+            busy.value = null
+        }
+    }
     private val host = runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("PC")
 
     fun localFiles(): Map<String, File> = engine().localFiles()
@@ -130,7 +158,7 @@ object AppState {
                 if (!auto) add(s("folder_empty", File(folder.value, platform).path))
                 return 0
             }
-            val n = engine().upload(settings(), "Backup from $host, ${now()}")
+            val n = engine().upload(storage(), Config.password, "Backup from $host, ${now()}")
             finish("↑ ${now()}")
             return n
         } finally {
@@ -138,12 +166,12 @@ object AppState {
         }
     }
 
-    fun isEncrypted() = engine().isEncrypted(settings())
+    fun isEncrypted() = engine().isEncrypted(storage())
 
     fun download(password: String?): Int {
         busy.value = s("importing")
         try {
-            val n = engine().download(settings(), password)
+            val n = engine().download(storage(), password)
             finish("↓ ${now()}")
             return n
         } finally {
@@ -303,6 +331,7 @@ fun main() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun App() {
     val scope = rememberCoroutineScope()
@@ -321,7 +350,13 @@ private fun App() {
     var showPassword by remember { mutableStateOf(false) }
     var askPassword by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
-    val configured = token.isNotBlank() && repo.contains('/')
+    var storage by remember { mutableStateOf(Config.storage) }
+    var megaSession by remember { mutableStateOf(Mega.Session.decode(Config.megaSession)) }
+    var megaEmail by remember { mutableStateOf(megaSession?.email ?: "") }
+    var megaPassword by remember { mutableStateOf("") }
+    var showMegaPassword by remember { mutableStateOf(false) }
+    var askCode by remember { mutableStateOf(false) }
+    val configured = if (storage == "mega") megaSession != null else token.isNotBlank() && repo.contains('/')
 
     suspend fun refresh() {
         val files = withContext(Dispatchers.IO) { AppState.prepare(); AppState.localFiles().values.toList() }
@@ -388,6 +423,36 @@ private fun App() {
             Config.folder = chooser.selectedFile
             AutoSync.restart()
         }
+    }
+
+    fun megaLogin(code: String?) {
+        if (working) return
+        working = true
+        scope.launch {
+            val error = try {
+                withContext(Dispatchers.IO) { AppState.megaLogin(megaEmail, megaPassword, code) }
+                null
+            } catch (e: MegaException) {
+                if (e.code == -26) "2fa" else e.message
+            } catch (e: Exception) {
+                errorText(e)
+            }
+            working = false
+            when (error) {
+                null -> {
+                    megaSession = Mega.Session.decode(Config.megaSession)
+                    megaPassword = ""
+                    AppState.add(s("mega_logged_in", megaEmail))
+                    AutoSync.restart()
+                }
+                "2fa" -> askCode = true
+                else -> snackbar.showSnackbar(error)
+            }
+        }
+    }
+
+    if (askCode) {
+        CodeDialog(onDismiss = { askCode = false }, onConfirm = { c -> askCode = false; megaLogin(c) })
     }
 
     if (askPassword) {
@@ -475,24 +540,61 @@ private fun App() {
                 }
             }
 
-            // GitHub settings
-            Section(Icons.Outlined.Key, "GitHub") {
-                OutlinedTextField(
-                    value = repo, onValueChange = { repo = it; Config.repo = it },
-                    label = { Text(s("repo")) }, placeholder = { Text("user/backups") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    supportingText = { Text(s("repo_hint")) },
-                )
-                Spacer(Modifier.height(4.dp))
-                SecretField(token, { token = it; Config.token = it }, s("token"), Icons.Outlined.Key, showToken, { showToken = !showToken }, s("token_hint"))
-                Spacer(Modifier.height(4.dp))
+            // storage: GitHub or MEGA, and the backup password
+            Section(Icons.Outlined.Cloud, s("storage")) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("github" to "storage_github", "mega" to "storage_mega").forEachIndexed { i, (id, label) ->
+                        SegmentedButton(
+                            selected = storage == id,
+                            onClick = { storage = id; Config.storage = id; AutoSync.restart() },
+                            shape = SegmentedButtonDefaults.itemShape(i, 2),
+                        ) { Text(s(label)) }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                if (storage == "github") {
+                    OutlinedTextField(
+                        value = repo, onValueChange = { repo = it; Config.repo = it },
+                        label = { Text(s("repo")) }, placeholder = { Text("user/backups") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        supportingText = { Text(s("repo_hint")) },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    SecretField(token, { token = it; Config.token = it }, s("token"), Icons.Outlined.Key, showToken, { showToken = !showToken }, s("token_hint"))
+                    TextButton(onClick = {
+                        runCatching { Desktop.getDesktop().browse(java.net.URI("https://github.com/settings/personal-access-tokens/new")) }
+                    }) { Text(s("create_token")) }
+                } else {
+                    val session = megaSession
+                    if (session != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(s("mega_logged_in", session.email), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { Config.megaSession = ""; megaSession = null }) { Text(s("mega_logout")) }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = megaEmail, onValueChange = { megaEmail = it },
+                            label = { Text(s("mega_email")) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SecretField(megaPassword, { megaPassword = it }, s("mega_password"), Icons.Outlined.Key, showMegaPassword, { showMegaPassword = !showMegaPassword }, "")
+                        Button(
+                            onClick = { megaLogin(null) },
+                            enabled = megaEmail.contains('@') && megaPassword.isNotEmpty() && !working,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(s("mega_login")) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(s("mega_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(12.dp))
                 SecretField(
                     password, { password = it; Config.password = it }, s("password"), Icons.Outlined.Password, showPassword,
                     { showPassword = !showPassword }, if (password.isEmpty()) s("password_empty") else s("password_set"),
                 )
-                TextButton(onClick = {
-                    runCatching { Desktop.getDesktop().browse(java.net.URI("https://github.com/settings/personal-access-tokens/new")) }
-                }) { Text(s("create_token")) }
+                Spacer(Modifier.height(8.dp))
                 Text(s("desktop_contacts_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(4.dp))
                 Text(s("config_hint", Config.dir.path), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -553,6 +655,28 @@ private fun SecretField(
         visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         supportingText = { Text(hint) },
+    )
+}
+
+@Composable
+private fun CodeDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var value by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.Lock, null) },
+        title = { Text(s("mega_2fa_title")) },
+        text = {
+            Column {
+                Text(s("mega_2fa_text"))
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = value, onValueChange = { v -> value = v.filter { it.isDigit() }.take(6) },
+                    label = { Text(s("mega_code")) }, singleLine = true,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value.length == 6) { Text(s("mega_login")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s("cancel")) } },
     )
 }
 
