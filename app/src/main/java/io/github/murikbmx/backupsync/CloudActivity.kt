@@ -158,15 +158,15 @@ private fun CloudScreen(onClose: () -> Unit) {
     // the list follows the storage: again whenever the screen comes back (after opening a file, say)
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { reload() }
 
-    // a file of the phone: copied into the open folder of BackupSync, it goes up from there
-    // (one file: a tap picks it, the system picker then has no "Select" bar)
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    // files of the phone: copied into the open folder of BackupSync, they go up from there
+    // (a tap in the system picker takes one file at once; a long press marks several, then "Select")
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val target = folder
         act {
             val dir = File(Sync.dir, target).apply { mkdirs() }
-            copyInto(context, uri, dir)
-            str(R.string.cloud_added, 1, if (target.isEmpty()) Sync.FOLDER else "${Sync.FOLDER}/$target")
+            uris.forEach { copyInto(context, it, dir) }
+            str(R.string.cloud_added, uris.size, if (target.isEmpty()) Sync.FOLDER else "${Sync.FOLDER}/$target")
         }
     }
 
