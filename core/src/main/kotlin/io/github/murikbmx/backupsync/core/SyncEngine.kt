@@ -182,9 +182,15 @@ class SyncEngine(
             // edited here and there (or here, with no record of the last sync): both stay
             if (stored != null && knownRemote != stored) {
                 val copy = editedCopy(file) ?: continue
+                log(t("kept_edited", p, copy.name))
+                // the newer version takes its place here (if that fails, the next refresh shows it)
+                try {
+                    fetch(storage, CloudFile(p, storedPath, remote.getValue(storedPath), key != null), key, f, state)
+                } catch (e: Exception) {
+                    log("✕ $p: ${e.message ?: e.javaClass.simpleName}")
+                }
                 path = copy.relativeTo(root).invariantSeparatorsPath
                 file = copy
-                log(t("kept_edited", p, copy.name))
             }
             val size = file.length()
             val target = if (key != null) path + Crypto.SUFFIX else path
