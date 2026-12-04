@@ -101,6 +101,7 @@ private class Entry(val path: String, val folder: Boolean) {
 @Composable
 private fun CloudScreen(onClose: () -> Unit) {
     var trashOpen by remember { mutableStateOf(false) }
+    var picking by remember { mutableStateOf(false) }
     if (trashOpen) {
         TrashScreen { trashOpen = false }
         return
@@ -158,16 +159,36 @@ private fun CloudScreen(onClose: () -> Unit) {
     // the list follows the storage: again whenever the screen comes back (after opening a file, say)
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { reload() }
 
-    // files of the phone: copied into the open folder of BackupSync, they go up from there
-    // (a tap in the system picker takes one file at once; a long press marks several, then "Select")
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    // files of the phone: copied into the open folder of BackupSync, they go up from there.
+    // The "+" opens our own picker; its "Other apps…" the system one (Drive and the like).
+    fun addAll(n: Int, copy: (index: Int, dir: File) -> Unit) {
         val target = folder
         act {
             val dir = File(Sync.dir, target).apply { mkdirs() }
-            uris.forEach { copyInto(context, it, dir) }
-            str(R.string.cloud_added, uris.size, if (target.isEmpty()) Sync.FOLDER else "${Sync.FOLDER}/$target")
+            try {
+                for (i in 0 until n) {
+                    if (n > 1) SyncLog.setBusy(str(R.string.pick_copying, i + 1, n))
+                    copy(i, dir)
+                }
+            } finally {
+                SyncLog.setBusy(null)
+            }
+            str(R.string.cloud_added, n, if (target.isEmpty()) Sync.FOLDER else "${Sync.FOLDER}/$target")
         }
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) addAll(uris.size) { i, dir -> copyInto(context, uris[i], dir) }
+    }
+    if (picking) {
+        PickScreen(
+            target = if (folder.isEmpty()) Sync.FOLDER else "${Sync.FOLDER}/$folder",
+            onClose = { picking = false },
+            onOther = { picking = false; pick.launch(arrayOf("*/*")) },
+        ) { files ->
+            picking = false
+            addAll(files.size) { i, dir -> copyFileInto(files[i], dir) }
+        }
+        return
     }
 
     val idx = index
@@ -190,7 +211,7 @@ private fun CloudScreen(onClose: () -> Unit) {
 
     Scaffold(
         floatingActionButton = {
-            if (Sync.hasFilesAccess()) FloatingActionButton(onClick = { if (!working) pick.launch(arrayOf("*/*")) }) {
+            if (Sync.hasFilesAccess()) FloatingActionButton(onClick = { if (!working) picking = true }) {
                 Icon(Icons.Outlined.Add, str(R.string.cloud_add))
             }
         },
@@ -418,20 +439,35 @@ private fun FolderAction(icon: ImageVector, text: String, enabled: Boolean, onCl
     }
 }
 
-/** Copies a picked file into [dir], keeping its name (with " (2)" and so on if taken) */
+/** Copies a file picked in the system picker into [dir], keeping its name (with " (2)" and so on if taken) */
 private fun copyInto(context: Context, uri: Uri, dir: File) {
     val name = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
     }.getOrNull()?.replace('/', '_') ?: "file"
+    writeInto(dir, name) { context.contentResolver.openInputStream(uri)!! }
+}
+
+/** Copies a file picked in our own picker into [dir]; its time is kept */
+private fun copyFileInto(src: File, dir: File) {
+    val out = writeInto(dir, src.name) { src.inputStream() }
+    out.setLastModified(src.lastModified())
+}
+
+private fun writeInto(dir: File, name: String, open: () -> java.io.InputStream): File {
     val base = name.substringBeforeLast('.')
     val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
     var out = File(dir, name)
     var i = 2
     while (out.exists()) out = File(dir, "$base ($i)$ext").also { i++ }
     val tmp = File(out.path + ".part")
-    context.contentResolver.openInputStream(uri)!!.use { input -> tmp.outputStream().use { input.copyTo(it, 256 * 1024) } }
+    try {
+        open().use { input -> tmp.outputStream().use { input.copyTo(it, 256 * 1024) } }
+    } catch (e: Exception) {
+        tmp.delete(); throw e
+    }
     if (!tmp.renameTo(out)) { tmp.delete(); throw java.io.IOException(str(R.string.cant_write, out.path)) }
     SyncLog.add(str(R.string.keep_done, out.name))
+    return out
 }
