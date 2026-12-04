@@ -272,12 +272,14 @@ object SystemIntegration {
                     last = now
                 }
                 val args = if (visible()) listOf(exe) else listOf(exe, "--minimized")
-                // the new copy must not hang on pipes of this one, which quits now
+                // the new copy must not hang on pipes of this one, which quits now; it takes over the lock
+                SingleInstance.release()
                 val started = runCatching {
                     ProcessBuilder(args).redirectInput(ProcessBuilder.Redirect.from(File(if (isWindows) "NUL" else "/dev/null")))
                         .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
                 }.isSuccess
                 if (started) kotlin.system.exitProcess(0)
+                SingleInstance.acquire()
                 return@Thread
             }
         }, "update-watch").apply { isDaemon = true }.start()

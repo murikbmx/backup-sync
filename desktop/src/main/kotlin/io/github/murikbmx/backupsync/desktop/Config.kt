@@ -50,16 +50,24 @@ object Config {
         } else value
         set(key, stored)
     }
-    private fun set(key: String, value: String) {
+    private fun set(key: String, value: String) = synchronized(props) {
         props.setProperty(key, value)
         dir.mkdirs()
-        val existed = file.exists()
-        file.outputStream().use { props.store(it, "Backup Sync") }
-        if (!existed) {
-            // the token and the password are in here
-            file.setReadable(false, false); file.setReadable(true, true)
-            file.setWritable(false, false); file.setWritable(true, true)
+        // through a temporary file: a crash in the middle of writing never leaves a broken settings file
+        val tmp = File(dir, "settings.properties.tmp")
+        tmp.delete()
+        tmp.createNewFile()
+        // the token and the password are in here
+        tmp.setReadable(false, false); tmp.setReadable(true, true)
+        tmp.setWritable(false, false); tmp.setWritable(true, true)
+        tmp.outputStream().use { props.store(it, "Backup Sync") }
+        runCatching {
+            java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        }.onFailure {
+            file.outputStream().use { props.store(it, "Backup Sync") }
+            tmp.delete()
         }
+        Unit
     }
 
     var token: String

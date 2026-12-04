@@ -430,9 +430,22 @@ fun colors(dark: Boolean): ColorScheme = if (dark) {
 val hasTray: Boolean by lazy { runCatching { java.awt.SystemTray.isSupported() }.getOrDefault(false) }
 
 fun main(args: Array<String>) {
+    CrashLog.install()
+    try {
+        start(args)
+    } catch (e: Throwable) {
+        CrashLog.write("start", e)
+        CrashLog.show(e)
+        kotlin.system.exitProcess(1)
+    }
+}
+
+private fun start(args: Array<String>) {
     Texts.provider = { key, args2 -> Strings.get(key, *args2) }
     // a placeholder opened in Explorer or the file manager, or an action from its right-click menu
     if (CloudWindow.handle(args)) return
+    // already running: its window comes up instead
+    if (!SingleInstance.acquire()) return
     AutoSync.restart()
     SystemIntegration.restartAfterUpdate { windowShown }
     AppState.watchUpdates(CoroutineScope(SupervisorJob() + Dispatchers.IO))
@@ -461,6 +474,14 @@ fun main(args: Array<String>) {
         var visible by remember { mutableStateOf(!minimized || !tray) }
         val windowState = rememberWindowState(size = DpSize(560.dp, 860.dp))
         LaunchedEffect(Unit) { if (minimized && !tray) windowState.isMinimized = true }
+        // the shortcut clicked while the app runs
+        val showRequests = SingleInstance.showRequests.intValue
+        LaunchedEffect(showRequests) {
+            if (showRequests > 0) {
+                visible = true
+                windowState.isMinimized = false
+            }
+        }
         windowShown = visible && !windowState.isMinimized
         val trayScope = rememberCoroutineScope()
         val icon = painterResource("icon.png")
@@ -484,6 +505,12 @@ fun main(args: Array<String>) {
             icon = icon,
             state = windowState,
         ) {
+            LaunchedEffect(showRequests) {
+                if (showRequests > 0) {
+                    window.toFront()
+                    window.requestFocus()
+                }
+            }
             MaterialTheme(colorScheme = colors(isSystemInDarkTheme())) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
                     App()
