@@ -31,6 +31,8 @@ interface Storage {
          */
         fun put(path: String, size: Long, data: InputStream): String
         fun delete(path: String)
+        /** Moves or renames the stored [file] at [from] to [to], without sending it again */
+        fun move(from: String, to: String, file: Remote)
         /** Removes the folder itself where the storage has folders (MEGA); its files are deleted one by one too */
         fun deleteFolder(path: String) {}
         /** Applies the changes; nothing happens if there are none */

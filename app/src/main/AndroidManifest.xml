@@ -31,6 +31,11 @@
             </intent-filter>
         </activity>
 
+        <!-- the Cloud screen: everything in the storage, folder by folder -->
+        <activity
+            android:name=".CloudActivity"
+            android:exported="false" />
+
         <!-- the small window for a file of another system: its placeholder tapped in a file manager, or shared -->
         <activity
             android:name=".CloudFileActivity"

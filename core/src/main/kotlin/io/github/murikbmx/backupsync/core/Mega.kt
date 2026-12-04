@@ -246,6 +246,24 @@ class Mega(private var session: Session? = null) {
         return res.getJSONArray("f").getJSONObject(0).getString("h")
     }
 
+    /** Moves a node into another folder */
+    fun move(handle: String, target: String) {
+        api(JSONObject().put("a", "m").put("n", handle).put("t", target))
+    }
+
+    /** Gives a file or folder a new name; its other attributes stay */
+    fun rename(node: Node, name: String) {
+        val s = requireSession()
+        val k = node.key ?: throw MegaException(-14, t("mega_error", -14))
+        val attrs = JSONObject(node.attrs.toString()).put("n", name)
+        val attrKey = if (node.type == 0) fileKey(k) else k
+        api(
+            JSONObject().put("a", "a").put("n", node.handle)
+                .put("attr", b64(encryptAttrs(attrs, attrKey)))
+                .put("key", b64(aesEcb(s.masterKey, k, decrypt = false)))
+        )
+    }
+
     /** Moves a node to the rubbish bin (MEGA keeps it there for 30 days) */
     fun trash(handle: String, rubbish: String) {
         api(JSONObject().put("a", "m").put("n", handle).put("t", rubbish))

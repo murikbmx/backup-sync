@@ -107,7 +107,7 @@ class CloudFileActivity : ComponentActivity() {
     }.getOrNull()
 }
 
-private fun sizeText(bytes: Long): String = when {
+internal fun cloudSizeText(bytes: Long): String = when {
     bytes < 0 -> "?"
     bytes >= 1024L * 1024 * 1024 -> str(R.string.size_gb, bytes / 1024.0 / 1024 / 1024)
     bytes >= 1024L * 1024 -> str(R.string.size_mb, bytes / 1024.0 / 1024)
@@ -115,13 +115,13 @@ private fun sizeText(bytes: Long): String = when {
     else -> str(R.string.size_b, bytes)
 }
 
-private fun errorText(e: Throwable): String = when (e) {
+internal fun cloudErrorText(e: Throwable): String = when (e) {
     is WrongPasswordException -> str(R.string.wrong_password)
     else -> str(R.string.error, e.message ?: e.javaClass.simpleName)
 }
 
 @Composable
-private fun CloudFileDialog(path: String, onClose: () -> Unit) {
+internal fun CloudFileDialog(path: String, onClose: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val real = remember { File(Sync.dir, path) }
@@ -139,7 +139,7 @@ private fun CloudFileDialog(path: String, onClose: () -> Unit) {
         withContext(Dispatchers.IO) {
             runCatching { Sync.info(context, path) }
                 .onSuccess { info = it; if (it == null) infoError = str(R.string.cloud_gone, path) }
-                .onFailure { infoError = errorText(it) }
+                .onFailure { infoError = cloudErrorText(it) }
         }
     }
 
@@ -150,7 +150,7 @@ private fun CloudFileDialog(path: String, onClose: () -> Unit) {
             val result = try {
                 withContext(Dispatchers.IO) { block() }
             } catch (e: Exception) {
-                errorText(e)
+                cloudErrorText(e)
             }
             working = false
             if (result == null) onClose() else message = result
@@ -173,7 +173,7 @@ private fun CloudFileDialog(path: String, onClose: () -> Unit) {
             val f = try {
                 withContext(Dispatchers.IO) { if (real.isFile) real else Sync.fetch(context, path) }
             } catch (e: Exception) {
-                message = errorText(e)
+                message = cloudErrorText(e)
                 null
             }
             working = false
@@ -212,7 +212,7 @@ private fun CloudFileDialog(path: String, onClose: () -> Unit) {
         title = { Text(name) },
         text = {
             Column {
-                val size = info?.size?.let(::sizeText) ?: "…"
+                val size = info?.size?.let(::cloudSizeText) ?: "…"
                 Text(str(if (downloaded) R.string.cloud_state_local else R.string.cloud_state_cloud, system, size))
                 if (showInfo) {
                     Spacer(Modifier.height(12.dp))
@@ -220,7 +220,7 @@ private fun CloudFileDialog(path: String, onClose: () -> Unit) {
                     Text(str(R.string.cloud_info_path, "${Sync.FOLDER}/$path"), style = MaterialTheme.typography.bodySmall)
                     Text(str(R.string.cloud_info_storage, str(if (Prefs(context).storage == "mega") R.string.storage_mega else R.string.storage_github)), style = MaterialTheme.typography.bodySmall)
                     if (i != null) {
-                        Text(str(R.string.cloud_info_size, sizeText(i.size)), style = MaterialTheme.typography.bodySmall)
+                        Text(str(R.string.cloud_info_size, cloudSizeText(i.size)), style = MaterialTheme.typography.bodySmall)
                         Text(str(if (i.encrypted) R.string.cloud_info_encrypted else R.string.cloud_info_plain), style = MaterialTheme.typography.bodySmall)
                     }
                     infoError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
@@ -248,7 +248,7 @@ private fun CloudFileDialog(path: String, onClose: () -> Unit) {
                                 val f = try {
                                     withContext(Dispatchers.IO) { Sync.fetch(context, path) }
                                 } catch (e: Exception) {
-                                    message = errorText(e)
+                                    message = cloudErrorText(e)
                                     null
                                 }
                                 working = false
@@ -314,7 +314,7 @@ private fun KeepDialog(uri: Uri, name: String, onClose: () -> Unit) {
                         }
                         null
                     } catch (e: Exception) {
-                        errorText(e)
+                        cloudErrorText(e)
                     }
                     working = false
                     if (error == null) onClose() else message = error

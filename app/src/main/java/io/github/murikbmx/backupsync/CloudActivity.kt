@@ -1,0 +1,393 @@
+package io.github.murikbmx.backupsync
+
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.murikbmx.backupsync.core.SyncEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * The Cloud screen: what the storage holds, of all three systems, folder by folder. Tap a file for its window
+ * (download, open, share, delete), a folder to go in; the ⋮ of a row renames or deletes it. New folders and
+ * adding files of the phone too. Kept simple on purpose.
+ */
+class CloudActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val dark = isSystemInDarkTheme()
+            MaterialTheme(colorScheme = if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)) {
+                CloudScreen { finish() }
+            }
+        }
+    }
+}
+
+/** A row of the screen: a folder ("Windows/Docs") or a file */
+private class Entry(val path: String, val folder: Boolean) {
+    val name: String get() = path.substringAfterLast('/')
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CloudScreen(onClose: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var index by remember { mutableStateOf<SyncEngine.CloudIndex?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var working by remember { mutableStateOf(false) }
+    var reloads by remember { mutableIntStateOf(0) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var folder by remember { mutableStateOf("") } // "" = the three systems
+    var openFile by remember { mutableStateOf<String?>(null) }
+    var openFolder by remember { mutableStateOf<String?>(null) }
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+    var newFolder by remember { mutableStateOf(false) }
+
+    LaunchedEffect(reloads) {
+        loading = true
+        withContext(Dispatchers.IO) {
+            runCatching { Sync.index(context) }
+                .onSuccess { index = it }
+                .onFailure { message = cloudErrorText(it); failed = true }
+        }
+        loading = false
+    }
+    fun reload() { reloads++ }
+
+    /** Runs [block] off the screen, then shows its text (or the error) and reloads */
+    fun act(block: () -> String?) {
+        working = true
+        message = null
+        scope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { block() } }
+            working = false
+            result.onSuccess { message = it; failed = false }.onFailure { message = cloudErrorText(it); failed = true }
+            reload()
+        }
+    }
+
+    fun up() { folder = folder.substringBeforeLast('/', "") }
+    BackHandler(enabled = folder.isNotEmpty()) { up() }
+    // the list follows the storage: again whenever the screen comes back (after opening a file, say)
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { reload() }
+
+    // files of the phone: into the open folder if it is the phone's own, else into Android/; they go up from there
+    val target = if (folder == Sync.PLATFORM || folder.startsWith(Sync.PLATFORM + "/")) folder else Sync.PLATFORM
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        act {
+            val dir = File(Sync.dir, target).apply { mkdirs() }
+            uris.forEach { uri -> copyInto(context, uri, dir) }
+            str(R.string.cloud_added, uris.size, "${Sync.FOLDER}/$target")
+        }
+        folder = target
+    }
+
+    val idx = index
+    val prefix = if (folder.isEmpty()) "" else "$folder/"
+    val entries: List<Entry> = if (idx == null) emptyList() else {
+        val subfolders = idx.folders.filter { it.startsWith(prefix) && it != folder && '/' !in it.removePrefix(prefix) }
+            .sortedWith(if (folder.isEmpty()) compareBy { SyncEngine.PLATFORMS.indexOf(it) } else compareBy { it.lowercase() })
+        val files = idx.files.keys.filter { it.startsWith(prefix) && '/' !in it.removePrefix(prefix) }.sortedBy { it.lowercase() }
+        subfolders.map { Entry(it, true) } + files.map { Entry(it, false) }
+    }
+    val folderSet = idx?.folders.orEmpty()
+
+    Scaffold(
+        floatingActionButton = {
+            if (Sync.hasFilesAccess()) ExtendedFloatingActionButton(
+                onClick = { if (!working) pick.launch(arrayOf("*/*")) },
+                icon = { Icon(Icons.Outlined.UploadFile, null) },
+                text = { Text(str(R.string.cloud_add)) },
+            )
+        },
+        topBar = {
+                TopAppBar(
+                    title = { Text(if (folder.isEmpty()) str(R.string.cloud_title) else folder.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = {
+                        IconButton(onClick = { if (folder.isEmpty()) onClose() else up() }) {
+                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, str(R.string.back))
+                        }
+                    },
+                    actions = {
+                        if (folder.isNotEmpty()) {
+                            IconButton(onClick = { newFolder = true }, enabled = !working) { Icon(Icons.Outlined.CreateNewFolder, str(R.string.cloud_new_folder)) }
+                        }
+                    },
+                )
+        },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (loading || working) LinearProgressIndicator(Modifier.fillMaxWidth())
+            message?.let {
+                Text(
+                    it, style = MaterialTheme.typography.bodyMedium,
+                    color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+            if (idx != null && entries.isEmpty() && !loading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(str(R.string.cloud_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                return@Column
+            }
+
+            LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
+                items(entries, key = { (if (it.folder) "d:" else "f:") + it.path }) { e ->
+                    val topLevel = '/' !in e.path // the three systems themselves: not renamed, moved or deleted
+                    val local = !e.folder && File(Sync.dir, e.path).isFile
+                    var menu by remember { mutableStateOf(false) }
+                    ListItem(
+                        modifier = Modifier.clickable { if (e.folder) folder = e.path else openFile = e.path },
+                        leadingContent = {
+                            Icon(
+                                when {
+                                    e.folder -> Icons.Outlined.Folder
+                                    local -> Icons.Outlined.Description
+                                    else -> Icons.Outlined.Cloud
+                                }, null,
+                            )
+                        },
+                        headlineContent = { Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = {
+                            if (e.folder) {
+                                Text(str(R.string.cloud_folder_files, idx?.files?.keys?.count { it.startsWith("${e.path}/") } ?: 0))
+                            } else {
+                                val f = idx?.files?.get(e.path)
+                                Text(cloudSizeText(f?.size ?: -1) + " · " + str(if (local) R.string.cloud_on_phone else R.string.cloud_only))
+                            }
+                        },
+                        trailingContent = {
+                            if (!topLevel) {
+                                Box {
+                                    IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, str(R.string.cloud_folder_actions)) }
+                                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                        if (e.folder) {
+                                            MenuItem(Icons.Outlined.CloudDownload, str(R.string.folder_download)) { menu = false; openFolder = e.path }
+                                        }
+                                        MenuItem(Icons.Outlined.DriveFileRenameOutline, str(R.string.cloud_rename)) { menu = false; renaming = e.path }
+                                        MenuItem(Icons.Outlined.Delete, str(R.string.cloud_delete)) { menu = false; deleting = e.path }
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    openFile?.let { path -> CloudFileDialog(path) { openFile = null; reload() } }
+    openFolder?.let { path -> FolderDialog(path, index) { changed -> openFolder = null; if (changed) reload() } }
+
+    renaming?.let { path ->
+        NameDialog(str(R.string.cloud_rename), path.substringAfterLast('/'), onDismiss = { renaming = null }) { name ->
+            renaming = null
+            act { Sync.move(context, path, path.substringBeforeLast('/') + "/" + name); null }
+        }
+    }
+    if (newFolder) {
+        NameDialog(str(R.string.cloud_new_folder), "", onDismiss = { newFolder = false }) { name ->
+            newFolder = false
+            act { Sync.createFolder(context, "$folder/$name"); null }
+        }
+    }
+    deleting?.let { p ->
+        val files = if (p in folderSet) idx?.files?.keys?.count { it.startsWith("$p/") } ?: 0 else 1
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            icon = { Icon(Icons.Outlined.Delete, null) },
+            title = { Text(str(R.string.folder_delete_title, p.substringAfterLast('/'))) },
+            text = { Text(str(R.string.folder_delete_text, files)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    act {
+                        if (p in folderSet) Sync.deleteFolder(context, p) else Sync.delete(context, p)
+                        SyncLog.add(str(R.string.cloud_deleted, p))
+                        null
+                    }
+                }) { Text(str(R.string.cloud_delete)) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text(str(R.string.cancel)) } },
+        )
+    }
+}
+
+@Composable
+private fun MenuItem(icon: ImageVector, text: String, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(text) }, leadingIcon = { Icon(icon, null) }, onClick = onClick)
+}
+
+/** Asks for a name (a new folder, a new name); names with "/" are refused */
+@Composable
+private fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, onDone: (String) -> Unit) {
+    var name by remember { mutableStateOf(initial) }
+    val ok = name.isNotBlank() && '/' !in name && name.trim() != initial && !name.endsWith(SyncEngine.PLACEHOLDER)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { OutlinedTextField(name, { name = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+        confirmButton = { TextButton(onClick = { onDone(name.trim()) }, enabled = ok) { Text(str(R.string.ok)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) } },
+    )
+}
+
+/** What can be done with a whole folder: download everything, free up space */
+@Composable
+private fun FolderDialog(path: String, idx: SyncEngine.CloudIndex?, onClose: (changed: Boolean) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var working by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var changed by remember { mutableStateOf(false) }
+    val name = path.substringAfterLast('/')
+    val files = idx?.files?.filterKeys { it.startsWith("$path/") }.orEmpty()
+    var local by remember { mutableIntStateOf(files.keys.count { File(Sync.dir, it).isFile }) }
+    val size = files.values.sumOf { maxOf(0L, it.size) }
+
+    fun act(block: () -> String) {
+        working = true
+        message = null
+        scope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { block() } }
+            working = false
+            changed = true
+            local = files.keys.count { File(Sync.dir, it).isFile }
+            result.onSuccess { message = it; failed = false }.onFailure { message = cloudErrorText(it); failed = true }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!working) onClose(changed) },
+        icon = { Icon(Icons.Outlined.Folder, null) },
+        title = { Text(name) },
+        text = {
+            Column {
+                Text(str(R.string.folder_state, path.substringBefore('/'), files.size, cloudSizeText(size), local))
+                message?.let {
+                    Spacer(Modifier.height(12.dp))
+                    Text(it, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                }
+                if (working) { Spacer(Modifier.height(16.dp)); LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                Spacer(Modifier.height(16.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    FolderAction(Icons.Outlined.CloudDownload, str(R.string.folder_download), !working && local < files.size) {
+                        act {
+                            val n = Sync.fetchFolder(context, path)
+                            if (n > 0) SyncLog.add(str(R.string.cloud_downloaded, "$path/ ($n)"))
+                            str(R.string.folder_downloaded, n)
+                        }
+                    }
+                    FolderAction(Icons.Outlined.CloudOff, str(R.string.cloud_free_up), !working && local > 0) {
+                        act {
+                            val (freed, kept) = Sync.freeUpFolder(context, path)
+                            str(R.string.folder_freed, freed) + if (kept > 0) "\n" + str(R.string.folder_kept, kept) else ""
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onClose(changed) }, enabled = !working) { Text(str(R.string.close)) } },
+    )
+}
+
+@Composable
+private fun FolderAction(icon: ImageVector, text: String, enabled: Boolean, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+            Icon(icon, null)
+            Spacer(Modifier.padding(start = 12.dp))
+            Text(text)
+        }
+    }
+}
+
+/** Copies a picked file into [dir], keeping its name (with " (2)" and so on if taken) */
+private fun copyInto(context: Context, uri: Uri, dir: File) {
+    val name = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()?.replace('/', '_') ?: "file"
+    val base = name.substringBeforeLast('.')
+    val ext = name.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
+    var out = File(dir, name)
+    var i = 2
+    while (out.exists()) out = File(dir, "$base ($i)$ext").also { i++ }
+    val tmp = File(out.path + ".part")
+    context.contentResolver.openInputStream(uri)!!.use { input -> tmp.outputStream().use { input.copyTo(it, 256 * 1024) } }
+    if (!tmp.renameTo(out)) { tmp.delete(); throw java.io.IOException(str(R.string.cant_write, out.path)) }
+    SyncLog.add(str(R.string.keep_done, out.name))
+}

@@ -82,8 +82,9 @@ object Sync {
 
     fun hasFilesAccess() = Environment.isExternalStorageManager()
 
+    /** No placeholders on the phone: what is only in the storage is shown on the Cloud screen of the app */
     private fun engine(context: Context? = null) =
-        SyncEngine(dir, PLATFORM, context?.filesDir ?: File(dir, ".state")) { SyncLog.add(it) }
+        SyncEngine(dir, PLATFORM, context?.filesDir ?: File(dir, ".state")) { SyncLog.add(it) }.apply { placeholders = false }
 
     fun prepareFolder() {
         dir.mkdirs()
@@ -165,6 +166,34 @@ object Sync {
     /** Deletes a file of a computer from the storage and from the phone */
     fun delete(context: Context, path: String) =
         engine(context).delete(storage(Prefs(context)), path, "Deleted on ${Build.MODEL}: $path")
+
+    /** Everything in the storage, for the Cloud screen */
+    fun index(context: Context): SyncEngine.CloudIndex = engine(context).index(storage(Prefs(context)))
+
+    /** Downloads every file of a folder that is only in the storage */
+    fun fetchFolder(context: Context, path: String): Int {
+        val prefs = Prefs(context)
+        SyncLog.setBusy(str(R.string.downloading))
+        try {
+            prepareFolder()
+            return engine(context).fetchFolder(storage(prefs), prefs.password, path)
+        } finally {
+            SyncLog.setBusy(null)
+        }
+    }
+
+    fun freeUpFolder(context: Context, path: String): Pair<Int, Int> = engine(context).freeUpFolder(storage(Prefs(context)), path)
+
+    /** Deletes a folder with everything in it from the storage and from the phone */
+    fun deleteFolder(context: Context, path: String) =
+        engine(context).deleteFolder(storage(Prefs(context)), path, "Deleted on ${Build.MODEL}: $path/")
+
+    /** Moves or renames a file or folder in the storage (and on the phone if it has it) */
+    fun move(context: Context, from: String, to: String) =
+        engine(context).move(storage(Prefs(context)), from, to, "Moved on ${Build.MODEL}: $from -> $to")
+
+    fun createFolder(context: Context, path: String) =
+        engine(context).createFolder(storage(Prefs(context)), path, "Folder on ${Build.MODEL}: $path")
 
     /** True if the repo holds encrypted files: importing needs the password */
     fun isEncrypted(context: Context): Boolean = engine(context).isEncrypted(storage(Prefs(context)))

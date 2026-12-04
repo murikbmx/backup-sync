@@ -20,6 +20,12 @@ class SyncEngine(
     private val stateDir: File,
     private val log: (String) -> Unit,
 ) {
+    /**
+     * False: files that are only in the storage get no placeholder on this device (the phone shows the storage
+     * in the app instead), and placeholders left from before are removed
+     */
+    var placeholders = true
+
     /** The subfolder this device uploads */
     val dir: File get() = File(root, platform)
 
@@ -272,6 +278,7 @@ class SyncEngine(
             if (!marker.endsWith("/$KEEP") || marker.substringBefore('/') !in PLATFORMS || badName(marker) != null) continue
             val folder = File(root, marker.removeSuffix("/$KEEP"))
             if (folder.exists() || !folder.canonicalPath.startsWith(rootPath)) continue
+            if (!placeholders && !marker.startsWith("$platform/")) continue
             if (folder.mkdirs()) {
                 if (marker.startsWith("$platform/")) state.put(marker, EMPTY_SHA, remote.getValue(marker).sha, marker)
                 n++
@@ -298,7 +305,7 @@ class SyncEngine(
                     }
                     fetch(storage, cf, key, real, state)
                     n++
-                } else if (!ph.exists() || (ph.isFile && ph.length() == 0L)) {
+                } else if (placeholders && (!ph.exists() || (ph.isFile && ph.length() == 0L))) {
                     writePlaceholder(ph)
                     n++
                 }
@@ -311,7 +318,7 @@ class SyncEngine(
         for (p in PLATFORMS) {
             File(root, p).walkTopDown().filter { isPlaceholder(it) }.forEach { ph ->
                 val path = cloudPath(ph)
-                if (path == null || path !in cloud) { ph.delete(); n++ }
+                if (!placeholders || path == null || path !in cloud) { ph.delete(); n++ }
             }
         }
         state.save()
@@ -337,6 +344,22 @@ class SyncEngine(
         log("↓ ${cf.path}" + if (cf.encrypted) " 🔓" else "")
         receive(storage, cf.remote, if (cf.encrypted) key!! else null, target)
         state.put(cf.path, sha(target), cf.remote.sha, cf.stored)
+    }
+
+    /** Everything in the storage, for a view of it: files by plain path, and every folder ("Windows/Docs") */
+    class CloudIndex(val files: Map<String, CloudFile>, val folders: Set<String>)
+
+    fun index(storage: Storage): CloudIndex {
+        val remote = storage.list()
+        val files = cloudFiles(remote)
+        val folders = HashSet<String>(PLATFORMS)
+        fun addParents(path: String) {
+            var p = path.substringBeforeLast('/', "")
+            while (p.isNotEmpty() && folders.add(p)) p = p.substringBeforeLast('/', "")
+        }
+        files.keys.forEach(::addParents)
+        remote.keys.filter { it.endsWith("/$KEEP") && it.substringBefore('/') in PLATFORMS }.forEach(::addParents)
+        return CloudIndex(files, folders)
     }
 
     /** The file in the storage; null if it is no longer there */
@@ -496,6 +519,66 @@ class SyncEngine(
         batch.commit(message)
         File(root, folder).deleteRecursively()
         log("✕ $folder/")
+    }
+
+    /**
+     * Moves or renames a file or a folder ("Windows/Docs" -> "Windows/Old docs") in the storage, without sending
+     * the files again, and on the device if it has them. Refused if something is already at [to].
+     */
+    fun move(storage: Storage, from: String, to: String, message: String) = synchronized(LOCK) {
+        require(from.substringBefore('/') in PLATFORMS && to.substringBefore('/') in PLATFORMS && '/' in from && '/' in to)
+        if (to == from) return
+        if (to.startsWith("$from/")) throw IOException(t("cloud_move_inside"))
+        val remote = storage.list()
+        fun target(stored: String) = to + stored.removePrefix(from)
+        val moving = remote.filterKeys { it == from || it == from + Crypto.SUFFIX || it.startsWith("$from/") }
+        if (moving.isEmpty()) throw IOException(t("cloud_gone", from))
+        if (moving.keys.any { target(it) in remote } || File(root, to).exists()) throw IOException(t("cloud_exists", to))
+        val state = State(stateDir, storage.stateName)
+        val batch = storage.begin()
+        for ((stored, r) in moving) {
+            batch.move(stored, target(stored), r)
+            val plain = stored.removeSuffix(Crypto.SUFFIX)
+            val p = state.plain(plain)
+            val rs = state.remote(plain)
+            if (p != null && rs != null) {
+                state.remove(plain)
+                state.put(target(plain), p, rs, target(stored))
+            }
+        }
+        batch.commit(message)
+        state.save()
+        // the device: the file or folder itself, and placeholders
+        val real = File(root, from)
+        if (real.exists()) {
+            File(root, to).parentFile?.mkdirs()
+            if (!real.renameTo(File(root, to))) throw IOException(t("cant_write", to))
+        }
+        val ph = placeholderOf(from)
+        if (ph.isFile) {
+            ph.delete()
+            if (placeholders) writePlaceholder(placeholderOf(to))
+        }
+        log("→ $from → $to")
+    }
+
+    /** A new empty folder in the storage (and on the device if it is in the own subfolder) */
+    fun createFolder(storage: Storage, path: String, message: String) = synchronized(LOCK) {
+        require(path.substringBefore('/') in PLATFORMS && '/' in path)
+        badName(path)?.let { throw IOException(t("cloud_bad_name", path, it)) }
+        val marker = "$path/$KEEP"
+        val index = index(storage)
+        if (path in index.folders || path in index.files) throw IOException(t("cloud_exists", path))
+        val batch = storage.begin()
+        val sha = batch.put(marker, ByteArray(0))
+        batch.commit(message)
+        if (path.startsWith("$platform/")) {
+            File(root, path).mkdirs()
+            val state = State(stateDir, storage.stateName)
+            state.put(marker, EMPTY_SHA, sha, marker)
+            state.save()
+        }
+        log("+ $path/")
     }
 
     private fun tooBig(storage: Storage, path: String, stored: Long): Boolean {

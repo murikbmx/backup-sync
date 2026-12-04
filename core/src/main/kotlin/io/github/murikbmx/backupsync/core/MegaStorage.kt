@@ -87,6 +87,16 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
             if (rubbish.isNotEmpty()) mega.trash(old.handle, rubbish)
         }
 
+        override fun move(from: String, to: String, file: Storage.Remote) {
+            if (folders.isEmpty()) load()
+            val node = files.values.firstOrNull { it.handle == file.id } ?: throw MegaException(-9, t("mega_error", -9))
+            val name = to.substringAfterLast('/')
+            if (name != node.name) mega.rename(node, name)
+            val parent = folder(to.substringBeforeLast('/', ""))
+            if (parent != node.parent) mega.move(node.handle, parent)
+            files.remove(from)
+        }
+
         override fun deleteFolder(path: String) {
             val handle = folders[path] ?: return
             if (rubbish.isNotEmpty()) mega.trash(handle, rubbish)

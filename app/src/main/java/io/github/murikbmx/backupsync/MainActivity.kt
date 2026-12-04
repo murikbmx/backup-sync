@@ -288,6 +288,15 @@ private fun App() {
                             ) { Text(str(R.string.grant_files)) }
                         } else if (!configured) {
                             Text(str(R.string.set_repo), style = MaterialTheme.typography.bodySmall, color = on)
+                        } else {
+                            Button(
+                                onClick = { context.startActivity(Intent(context, CloudActivity::class.java)) },
+                                modifier = Modifier.fillMaxWidth().height(56.dp),
+                            ) {
+                                Icon(Icons.Outlined.Cloud, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(str(R.string.open_cloud))
+                            }
                         }
                     }
                 }

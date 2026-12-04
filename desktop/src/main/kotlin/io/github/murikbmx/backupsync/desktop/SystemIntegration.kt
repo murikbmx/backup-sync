@@ -238,7 +238,23 @@ object SystemIntegration {
      * Installing a new version over the running one replaces its files, but the running copy keeps the old
      * code. This notices the new files and starts the new version (in the tray), then the old one quits.
      */
+    /** The part of kernel32 used here */
+    private interface Kernel32 : com.sun.jna.Library {
+        fun RegisterApplicationRestart(commandLine: com.sun.jna.WString, flags: Int): Int
+    }
+
+    /**
+     * Windows: the installer of a new version closes the running app (its files are in use) through the
+     * Restart Manager, which starts again the apps that asked for it, as this does
+     */
+    private fun registerRestartWindows() {
+        runCatching {
+            com.sun.jna.Native.load("kernel32", Kernel32::class.java).RegisterApplicationRestart(com.sun.jna.WString("--minimized"), 0)
+        }
+    }
+
     fun restartAfterUpdate(visible: () -> Boolean) {
+        if (isWindows) registerRestartWindows()
         val exe = launcher ?: return
         val start = appFiles()
         if (start.isEmpty()) return
@@ -255,7 +271,12 @@ object SystemIntegration {
                     last = now
                 }
                 val args = if (visible()) listOf(exe) else listOf(exe, "--minimized")
-                if (runCatching { ProcessBuilder(args).start() }.isSuccess) kotlin.system.exitProcess(0)
+                // the new copy must not hang on pipes of this one, which quits now
+                val started = runCatching {
+                    ProcessBuilder(args).redirectInput(ProcessBuilder.Redirect.from(File(if (isWindows) "NUL" else "/dev/null")))
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+                }.isSuccess
+                if (started) kotlin.system.exitProcess(0)
                 return@Thread
             }
         }, "update-watch").apply { isDaemon = true }.start()

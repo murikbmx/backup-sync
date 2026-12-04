@@ -136,6 +136,7 @@ class CoreTest {
                 return GitHub.blobSha(b)
             }
             override fun delete(path: String) { files.remove(path) }
+            override fun move(from: String, to: String, file: Storage.Remote) { files[to] = files.remove(from)!! }
             override fun commit(message: String) {}
         }
     }
@@ -221,5 +222,27 @@ class CoreTest {
         storage.files.keys.removeAll { it.startsWith("Linux/") }
         linux.refresh(storage, "secret")
         assertTrue(File(linux.dir, "a.txt").isFile && File(linux.dir, "b.txt").isFile)
+    }
+
+    @Test
+    fun moveRenameAndNewFolder() {
+        for (password in listOf("", "secret")) {
+            val storage = MemoryStorage()
+            val linux = SyncEngine(tempDir(), "Linux", tempDir()) {}
+            linux.prepare()
+            File(linux.dir, "Docs").mkdirs()
+            File(linux.dir, "Docs/a.txt").writeText("a")
+            linux.upload(storage, password, "test")
+            linux.move(storage, "Linux/Docs", "Linux/Papers", "test")
+            assertTrue(File(linux.dir, "Papers/a.txt").isFile && !File(linux.dir, "Docs").exists())
+            assertEquals(0, linux.upload(storage, password, "test"), "nothing to send again")
+            linux.refresh(storage, password)
+            assertTrue(File(linux.dir, "Papers/a.txt").isFile, "not taken for deleted")
+            linux.move(storage, "Linux/Papers/a.txt", "Linux/Papers/b.txt", "test")
+            assertTrue("Linux/Papers/b.txt" in linux.index(storage).files)
+            linux.createFolder(storage, "Windows/New", "test")
+            assertTrue("Windows/New" in linux.index(storage).folders)
+            assertFailsWith<java.io.IOException> { linux.createFolder(storage, "Windows/New", "test") }
+        }
     }
 }

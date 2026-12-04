@@ -108,7 +108,11 @@ jobs:
           V="1.0.${BUILD_NUMBER}"
           B=desktop/build/compose/binaries/main
           shopt -s nullglob
-          for f in $B/deb/*.deb; do cp "$f" "out/BackupSync-v$V-linux-amd64.deb"; done
+          for f in $B/deb/*.deb; do
+            cp "$f" "out/BackupSync-v$V-linux-amd64.deb"
+            # an update closes the running app first and starts it again afterwards
+            bash .github/scripts/deb-restart.sh "out/BackupSync-v$V-linux-amd64.deb"
+          done
           for f in $B/rpm/*.rpm; do cp "$f" "out/BackupSync-v$V-linux-x86_64.rpm"; done
           for f in $B/msi/*.msi; do cp "$f" "out/BackupSync-v$V-windows-x64.msi"; done
           ls -la out

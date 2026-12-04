@@ -18,6 +18,8 @@ dependencies {
     implementation(compose.material3)
     implementation(compose.materialIconsExtended)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
+    // Windows: RegisterApplicationRestart, so that the installer of a new version starts the app again
+    implementation("net.java.dev.jna:jna:5.15.0")
 }
 
 // the texts of the Android app (values/ English, values-ru/ Russian) are read by the desktop app too
@@ -38,7 +40,7 @@ compose.desktop {
             description = "Syncs a backup folder with a private GitHub repo"
             vendor = "murikbmx"
             // HTTPS (EC ciphers), XML for the texts
-            modules("jdk.crypto.ec", "java.xml")
+            modules("jdk.crypto.ec", "java.xml", "jdk.unsupported")
             linux {
                 packageName = "backup-sync"
                 iconFile.set(project.file("icons/icon.png"))

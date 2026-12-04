@@ -31,6 +31,10 @@ class GitHubStorage(token: String, repo: String) : Storage {
         override fun delete(path: String) {
             entries += GitHub.Entry(path, null)
         }
+        override fun move(from: String, to: String, file: Storage.Remote) {
+            entries += GitHub.Entry(from, null)
+            entries += GitHub.Entry(to, file.id)
+        }
         override fun commit(message: String) {
             if (entries.isEmpty()) return
             gh.commit(head ?: gh.head(), entries, message)
