@@ -2,7 +2,7 @@ package io.github.murikbmx.backupsync.desktop
 
 import java.io.File
 
-/** A drive letter for the backup folder (Windows) and starting with the system (Windows and Linux) */
+/** The backup folder in Explorer (Windows) and starting with the system (Windows and Linux) */
 object SystemIntegration {
     val isWindows = System.getProperty("os.name").startsWith("Windows")
 
@@ -17,56 +17,55 @@ object SystemIntegration {
         p.waitFor() to out
     }.getOrElse { -1 to (it.message ?: "") }
 
-    // -------------------- drive letter (subst) --------------------
+    // -------------------- Explorer --------------------
 
-    /** letter -> folder of the current subst drives */
-    private fun substs(): Map<String, String> =
-        run("subst").second.lines().mapNotNull { line ->
-            // "B:\: => C:\Users\me\BackupSync"
-            val i = line.indexOf("=>")
-            if (i < 2) null else line.substring(0, 1).uppercase() to line.substring(i + 2).trim()
-        }.toMap()
+    /** Our item in This PC and in the navigation pane of Explorer, the way cloud storage apps add theirs */
+    private const val CLSID = "{CBA7AE33-0C49-4DDD-B884-4AD1D5622602}"
+    private const val CLASS_KEY = "HKCU\\Software\\Classes\\CLSID\\$CLSID"
+    private const val EXPLORER = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer"
+    private val NAMESPACES = listOf("$EXPLORER\\Desktop\\NameSpace\\$CLSID", "$EXPLORER\\MyComputer\\NameSpace\\$CLSID")
+    private const val HIDE_ON_DESKTOP = "$EXPLORER\\HideDesktopIcons\\NewStartPanel"
 
-    /** Letters that can be used: not taken by a disk; a subst drive of this folder counts as free */
-    fun freeLetters(folder: File): List<String> {
-        val subst = substs()
-        val used = File.listRoots().map { it.path.substring(0, 1).uppercase() }.toSet()
-        return (listOf('B') + ('D'..'Z')).map { it.toString() }
-            .filter { it !in used || subst[it]?.equals(folder.path, ignoreCase = true) == true }
+    private fun reg(key: String, value: String?, type: String, data: String): Boolean {
+        val name = if (value == null) arrayOf("/ve") else arrayOf("/v", value)
+        return run("reg", "add", key, *name, "/t", type, "/d", data, "/f").first == 0
     }
 
-    /** Shows [folder] as drive [letter]:, labelled "Backup Sync"; null on success, else the reason */
-    fun mapDrive(letter: String, folder: File): String? {
+    /** Shows [folder] in Explorer as "Backup Sync" with the app icon; null on success, else the reason */
+    fun addToExplorer(folder: File): String? {
         if (!isWindows) return null
         folder.mkdirs()
-        val current = substs()[letter]
-        if (current != null) {
-            if (current.equals(folder.path, ignoreCase = true)) {
-                label(letter)
-                return null
-            }
-            run("subst", "$letter:", "/D")
-        } else if (File("$letter:\\").exists()) {
-            return s("drive_busy", letter)
-        }
-        val (code, out) = run("subst", "$letter:", folder.path)
-        if (code != 0) return out.trim().ifEmpty { s("drive_busy", letter) }
-        label(letter)
-        return null
+        val icon = launcher?.let { "\"$it\",0" } ?: "%SystemRoot%\\system32\\imageres.dll,-3"
+        val ok = listOf(
+            reg(CLASS_KEY, null, "REG_SZ", "Backup Sync"),
+            reg(CLASS_KEY, "System.IsPinnedToNameSpaceTree", "REG_DWORD", "1"),
+            reg(CLASS_KEY, "SortOrderIndex", "REG_DWORD", "66"),
+            reg("$CLASS_KEY\\DefaultIcon", null, "REG_EXPAND_SZ", icon),
+            reg("$CLASS_KEY\\InProcServer32", null, "REG_EXPAND_SZ", "%SystemRoot%\\system32\\shell32.dll"),
+            // a shell folder that shows a folder of the disk
+            reg("$CLASS_KEY\\Instance", "CLSID", "REG_SZ", "{0E5AAE11-A475-4c5b-AB00-C66DE400274E}"),
+            reg("$CLASS_KEY\\Instance\\InitPropertyBag", "Attributes", "REG_DWORD", "17"),
+            reg("$CLASS_KEY\\Instance\\InitPropertyBag", "TargetFolderPath", "REG_EXPAND_SZ", folder.absolutePath),
+            reg("$CLASS_KEY\\ShellFolder", "FolderValueFlags", "REG_DWORD", "40"),
+            reg("$CLASS_KEY\\ShellFolder", "Attributes", "REG_DWORD", "0xF080004D"),
+        ).all { it } && NAMESPACES.all { reg(it, null, "REG_SZ", "Backup Sync") } &&
+            reg(HIDE_ON_DESKTOP, CLSID, "REG_DWORD", "1")
+        return if (ok) null else s("explorer_failed")
     }
 
-    fun unmapDrive(letter: String) {
+    fun removeFromExplorer() {
+        if (!isWindows) return
+        NAMESPACES.forEach { run("reg", "delete", it, "/f") }
+        run("reg", "delete", HIDE_ON_DESKTOP, "/v", CLSID, "/f")
+        run("reg", "delete", CLASS_KEY, "/f")
+    }
+
+    /** The first versions showed the folder as a drive letter (subst): Explorer labelled it like the disk it is on */
+    fun removeOldDrive(letter: String) {
         if (!isWindows || letter.isEmpty()) return
-        if (substs().containsKey(letter)) run("subst", "$letter:", "/D")
-        run("reg", "delete", driveKey(letter), "/f")
-    }
-
-    private fun driveKey(letter: String) = "HKCU\\Software\\Classes\\Applications\\Explorer.exe\\Drives\\$letter"
-
-    /** Name and icon of the drive in Explorer, for the current user */
-    private fun label(letter: String) {
-        run("reg", "add", "${driveKey(letter)}\\DefaultLabel", "/ve", "/d", "Backup Sync", "/f")
-        launcher?.let { run("reg", "add", "${driveKey(letter)}\\DefaultIcon", "/ve", "/d", "\"$it\",0", "/f") }
+        val mapped = run("subst").second.lines().any { it.startsWith("$letter:", ignoreCase = true) }
+        if (mapped) run("subst", "$letter:", "/D")
+        run("reg", "delete", "HKCU\\Software\\Classes\\Applications\\Explorer.exe\\Drives\\$letter", "/f")
     }
 
     // -------------------- autostart --------------------

@@ -293,9 +293,18 @@ private fun colors(dark: Boolean): ColorScheme = if (dark) {
 fun main(args: Array<String>) {
     Texts.provider = { key, args2 -> Strings.get(key, *args2) }
     AutoSync.restart()
-    // the drive letter is gone after a reboot: set it again on every start
-    if (SystemIntegration.isWindows && Config.driveLetter.isNotEmpty()) {
-        Thread { SystemIntegration.mapDrive(Config.driveLetter, Config.folder) }.start()
+    if (SystemIntegration.isWindows) {
+        Thread {
+            // the drive letter of the first versions gives way to the item in Explorer
+            val old = Config.oldDriveLetter
+            if (old.isNotEmpty()) {
+                Config.explorer = true
+                SystemIntegration.removeOldDrive(old)
+                Config.oldDriveLetter = ""
+            }
+            // the item follows the folder and the installed app
+            if (Config.explorer) SystemIntegration.addToExplorer(Config.folder)
+        }.start()
     }
     // started with the system: only the tray icon
     val minimized = "--minimized" in args
@@ -356,7 +365,7 @@ private fun App() {
     var password by remember { mutableStateOf(Config.password) }
     var showToken by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
-    var driveLetter by remember { mutableStateOf(Config.driveLetter) }
+    var explorer by remember { mutableStateOf(Config.explorer) }
     var autostart by remember { mutableStateOf(Config.autostart) }
     var askImport by remember { mutableStateOf(false) }
     var importEncrypted by remember { mutableStateOf(false) }
@@ -434,9 +443,8 @@ private fun App() {
             folder = chooser.selectedFile
             Config.folder = chooser.selectedFile
             AutoSync.restart()
-            if (driveLetter.isNotEmpty()) {
-                val letter = driveLetter
-                scope.launch(Dispatchers.IO) { SystemIntegration.mapDrive(letter, chooser.selectedFile)?.let { AppState.add(it) } }
+            if (explorer) {
+                scope.launch(Dispatchers.IO) { SystemIntegration.addToExplorer(chooser.selectedFile)?.let { AppState.add(it) } }
             }
         }
     }
@@ -560,57 +568,30 @@ private fun App() {
                 }
             }
 
-            // system: drive letter (Windows), start with the system
+            // system: the item in Explorer (Windows), start with the system
             Section(Icons.Outlined.Computer, s("system")) {
                 if (SystemIntegration.isWindows) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(s("drive_letter"), style = MaterialTheme.typography.bodyLarge)
-                            if (driveLetter.isNotEmpty()) {
-                                Text(s("drive_hint", driveLetter), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            Text(s("explorer"), style = MaterialTheme.typography.bodyLarge)
+                            Text(s("explorer_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Spacer(Modifier.width(12.dp))
-                        Switch(checked = driveLetter.isNotEmpty(), onCheckedChange = { on ->
-                            val old = driveLetter
-                            scope.launch {
-                                // letter to use (or "" when turned off) and an error
-                                val (letter, error) = withContext(Dispatchers.IO) {
-                                    if (on) {
-                                        val l = SystemIntegration.freeLetters(folder).lastOrNull() // Z: unless taken
-                                        when {
-                                            l == null -> old to s("drive_busy", "?")
-                                            else -> SystemIntegration.mapDrive(l, folder)?.let { old to it } ?: (l to null)
-                                        }
-                                    } else {
-                                        SystemIntegration.unmapDrive(old)
-                                        "" to null
-                                    }
-                                }
-                                driveLetter = letter
-                                Config.driveLetter = letter
-                                if (error != null) snackbar.showSnackbar(error)
-                            }
-                        })
-                    }
-                    if (driveLetter.isNotEmpty()) {
-                        Spacer(Modifier.height(12.dp))
-                        LetterPicker(driveLetter, folder) { letter ->
-                            val old = driveLetter
+                        Switch(checked = explorer, onCheckedChange = { on ->
                             scope.launch {
                                 val error = withContext(Dispatchers.IO) {
-                                    SystemIntegration.unmapDrive(old)
-                                    SystemIntegration.mapDrive(letter, folder)
+                                    if (on) SystemIntegration.addToExplorer(folder)
+                                    else SystemIntegration.removeFromExplorer().let { null }
                                 }
                                 if (error == null) {
-                                    driveLetter = letter
+                                    explorer = on
+                                    Config.explorer = on
                                 } else {
-                                    withContext(Dispatchers.IO) { SystemIntegration.mapDrive(old, folder) }
+                                    withContext(Dispatchers.IO) { SystemIntegration.removeFromExplorer() }
                                     snackbar.showSnackbar(error)
                                 }
-                                Config.driveLetter = driveLetter
                             }
-                        }
+                        })
                     }
                     Spacer(Modifier.height(16.dp))
                 }
@@ -724,35 +705,6 @@ private fun IntervalPicker(minutes: Int, onPick: (Int) -> Unit) {
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for (m in INTERVALS) {
                 DropdownMenuItem(text = { Text(intervalText(m)) }, onClick = { open = false; onPick(m) })
-            }
-        }
-    }
-}
-
-@Composable
-private fun LetterPicker(letter: String, folder: File, onPick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    var letters by remember { mutableStateOf(listOf<String>()) }
-    Box {
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-            modifier = Modifier.fillMaxWidth().clickable {
-                letters = SystemIntegration.freeLetters(folder)
-                open = true
-            },
-        ) {
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(s("drive_letter"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                    Text("$letter:", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                }
-                Icon(Icons.Outlined.ExpandMore, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-            }
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            for (l in letters) {
-                DropdownMenuItem(text = { Text("$l:") }, onClick = { open = false; if (l != letter) onPick(l) })
             }
         }
     }

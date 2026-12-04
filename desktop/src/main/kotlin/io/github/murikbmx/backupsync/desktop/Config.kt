@@ -53,10 +53,14 @@ object Config {
         get() = get("last", "")
         set(v) = set("last", v)
 
-    /** Windows: the letter of the drive that shows the backup folder, "" for none */
-    var driveLetter: String
+    /** Windows: the letter of the drive (subst) the first versions showed the backup folder as, "" for none */
+    var oldDriveLetter: String
         get() = get("drive", "")
         set(v) = set("drive", v)
+    /** Windows: the backup folder shows up in Explorer; on by default for those who had a drive letter */
+    var explorer: Boolean
+        get() = get("explorer", (oldDriveLetter.isNotEmpty()).toString()).toBoolean()
+        set(v) = set("explorer", v.toString())
     var autostart: Boolean
         get() = get("autostart", "false").toBoolean()
         set(v) = set("autostart", v.toString())

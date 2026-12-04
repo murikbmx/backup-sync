@@ -10,9 +10,9 @@
     <string name="desktop_contacts_hint">contacts.vcf с телефона синхронизируется как обычный файл</string>
     <string name="config_hint">Настройки, в том числе токен и пароль, хранятся в %s</string>
     <string name="system">Система</string>
-    <string name="drive_letter">Буква диска</string>
-    <string name="drive_hint">Папка бэкапов видна в «Этом компьютере» как диск %s:</string>
-    <string name="drive_busy">Диск %s: уже занят</string>
+    <string name="explorer">Показывать в Проводнике</string>
+    <string name="explorer_hint">Пункт Backup Sync в «Этом компьютере» и в боковой панели, как у OneDrive. Перед удалением программы выключите</string>
+    <string name="explorer_failed">Не удалось добавить Backup Sync в Проводник</string>
     <string name="autostart">Запускать вместе с системой</string>
     <string name="autostart_hint">Запускается свёрнутым в трей, автосинхронизация продолжает работать</string>
     <string name="autostart_unavailable">Доступно в установленном приложении</string>
