@@ -2,6 +2,7 @@ package io.github.murikbmx.backupsync
 
 import io.github.murikbmx.backupsync.core.Mega
 import io.github.murikbmx.backupsync.core.MegaException
+import io.github.murikbmx.backupsync.core.SyncEngine
 import io.github.murikbmx.backupsync.core.WrongPasswordException
 import android.Manifest
 import android.content.Intent
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -150,7 +152,8 @@ private fun App() {
     var password by remember { mutableStateOf(prefs.password) }
     var showToken by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
-    var askPassword by remember { mutableStateOf(false) }
+    var askImport by remember { mutableStateOf(false) }
+    var importEncrypted by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     var storage by remember { mutableStateOf(prefs.storage) }
     var megaSession by remember { mutableStateOf(Mega.Session.decode(prefs.megaSession)) }
@@ -194,8 +197,8 @@ private fun App() {
         if (n == 0) str(R.string.github_up_to_date) else str(R.string.uploaded_n, n)
     }
 
-    fun download(pass: String?) = run {
-        val n = Sync.download(context, pass)
+    fun download(pass: String?, platforms: Set<String>) = run {
+        val n = Sync.download(context, pass, platforms)
         if (n == 0) str(R.string.folder_up_to_date) else str(R.string.downloaded_n, n)
     }
 
@@ -212,7 +215,8 @@ private fun App() {
                 return@launch
             }
             working = false
-            if (encrypted) askPassword = true else download(null)
+            importEncrypted = encrypted
+            askImport = true
         }
     }
 
@@ -310,13 +314,11 @@ private fun App() {
         CodeDialog(onDismiss = { askCode = false }, onConfirm = { c -> askCode = false; megaLogin(c) })
     }
 
-    if (askPassword) {
-        PasswordDialog(
-            onDismiss = { askPassword = false },
-            onConfirm = { p ->
-                askPassword = false
-                download(p)
-            },
+    if (askImport) {
+        ImportDialog(
+            own = Sync.PLATFORM, encrypted = importEncrypted,
+            onDismiss = { askImport = false },
+            onConfirm = { platforms, pass -> askImport = false; download(pass, platforms) },
         )
     }
 
@@ -607,6 +609,54 @@ private fun SecretField(
 }
 
 @Composable
+private fun ImportDialog(own: String, encrypted: Boolean, onDismiss: () -> Unit, onConfirm: (Set<String>, String?) -> Unit) {
+    var chosen by remember { mutableStateOf(setOf(own)) }
+    var value by remember { mutableStateOf("") }
+    var shown by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.CloudDownload, null) },
+        title = { Text(str(R.string.import_title)) },
+        text = {
+            Column {
+                Text(str(R.string.import_choose))
+                Spacer(Modifier.height(8.dp))
+                for (p in SyncEngine.PLATFORMS) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { chosen = if (p in chosen) chosen - p else chosen + p },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = p in chosen, onCheckedChange = { chosen = if (it) chosen + p else chosen - p })
+                        Text(if (p == own) "$p (${str(R.string.import_own)})" else p)
+                    }
+                }
+                if (encrypted) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(str(R.string.encrypted_text))
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = value, onValueChange = { value = it }, label = { Text(str(R.string.password)) }, singleLine = true,
+                        visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { shown = !shown }) {
+                                Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, str(R.string.show))
+                            }
+                        },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(chosen, if (encrypted) value else null) },
+                enabled = chosen.isNotEmpty() && (!encrypted || value.isNotEmpty()),
+            ) { Text(str(R.string.import_)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) } },
+    )
+}
+
+@Composable
 private fun CodeDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var value by remember { mutableStateOf("") }
     AlertDialog(
@@ -625,35 +675,6 @@ private fun CodeDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value.length == 6) { Text(str(R.string.mega_login)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) } },
-    )
-}
-
-@Composable
-private fun PasswordDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
-    var value by remember { mutableStateOf("") }
-    var shown by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Outlined.Lock, null) },
-        title = { Text(str(R.string.encrypted_title)) },
-        text = {
-            Column {
-                Text(str(R.string.encrypted_text))
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = value, onValueChange = { value = it }, label = { Text(str(R.string.password)) }, singleLine = true,
-                    visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    trailingIcon = {
-                        IconButton(onClick = { shown = !shown }) {
-                            Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, str(R.string.show))
-                        }
-                    },
-                )
-            }
-        },
-        confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value.isNotEmpty()) { Text(str(R.string.import_)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) } },
     )
 }

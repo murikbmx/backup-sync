@@ -100,4 +100,7 @@
     <string name="mega_error">MEGA: error %d</string>
     <string name="mega_mac">MEGA: %s is damaged (MAC check failed)</string>
     <string name="signing_in">Signing in to MEGA</string>
+    <string name="import_title">Import</string>
+    <string name="import_choose">Folders to download from the backup:</string>
+    <string name="import_own">this device</string>
 </resources>

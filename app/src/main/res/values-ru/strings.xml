@@ -103,4 +103,7 @@
     <string name="mega_error">MEGA: ошибка %d</string>
     <string name="mega_mac">MEGA: файл %s повреждён (не сошлась проверка MAC)</string>
     <string name="signing_in">Вход в MEGA</string>
+    <string name="import_title">Импорт</string>
+    <string name="import_choose">Какие папки скачать из бэкапа:</string>
+    <string name="import_own">это устройство</string>
 </resources>

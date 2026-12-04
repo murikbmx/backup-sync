@@ -158,12 +158,12 @@ object Sync {
     fun isEncrypted(context: Context): Boolean = engine(context).isEncrypted(storage(Prefs(context)))
 
     /** Downloads files missing or different on the phone. Returns the number downloaded. */
-    fun download(context: Context, password: String?): Int {
+    fun download(context: Context, password: String?, platforms: Set<String>): Int {
         val prefs = Prefs(context)
         SyncLog.setBusy(str(R.string.importing))
         try {
             prepareFolder()
-            val n = engine(context).download(storage(prefs), password)
+            val n = engine(context).download(storage(prefs), password, platforms)
             finish(prefs, "↓ ${now()}")
             return n
         } finally {

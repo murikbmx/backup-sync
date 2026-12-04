@@ -9,7 +9,8 @@ Keeps a backup folder in sync with a private GitHub repo or a MEGA cloud. Androi
   into the subfolder of the device's own system.
 - **Export** uploads new and changed files of the own subfolder as one commit (files deleted locally stay in the repo
   and in its history).
-- **Import** downloads all three subfolders: what is missing or differs; other local files are kept.
+- **Import** asks which subfolders to download (the own one is checked) and the password if the backup is
+  encrypted; it fetches what is missing or differs, other local files are kept.
 - **Contacts** (Android): on export they are saved, with full size photos (720px, as LineageOS Contacts does), into
   `BackupSync/Android/contacts.vcf`. "Restore contacts" skips the ones already on the phone and hands the rest
   to the Contacts app.
