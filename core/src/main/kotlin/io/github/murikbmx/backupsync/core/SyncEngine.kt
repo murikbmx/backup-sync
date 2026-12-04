@@ -18,6 +18,9 @@ import java.io.InputStream
  * @param platform the system of this device, for messages only
  * @param stateDir where the sync state is kept (hashes of what was last synced)
  */
+/** Thrown inside an upload that [SyncEngine.cancelUpload] stopped */
+class UploadCancelled(val path: String) : RuntimeException("cancelled: $path")
+
 class SyncEngine(
     private val root: File,
     private val platform: String,
@@ -52,6 +55,41 @@ class SyncEngine(
             override fun read(): Int = super.read().also { if (it >= 0) add(1) }
             override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { add(it) }
         }
+    }
+
+    /**
+     * What to do with a file whose upload was cancelled ([cancelUpload]): it goes from this device too.
+     * Deleted by default; the computers move it to the trash of the system instead.
+     */
+    var discard: (File) -> Unit = { it.delete() }
+
+    /**
+     * The bytes of [path] going up: stops with [UploadCancelled] as soon as [cancelUpload] asks for it, and shows
+     * progress for files of 1 MB and more (every upload can be cancelled while its percentage is on screen)
+     */
+    private fun sending(input: InputStream, path: String, total: Long): InputStream {
+        val p = progress?.takeIf { total >= UPLOAD_PROGRESS_MIN }
+        val what = "↑ $path"
+        return object : java.io.FilterInputStream(input) {
+            var done = 0L
+            var shown = 0L
+            fun add(n: Int) {
+                if (path in cancelled) throw UploadCancelled(path)
+                if (n <= 0 || p == null) return
+                done += n
+                val now = System.currentTimeMillis()
+                if (now - shown >= 300 || done >= total) { shown = now; p(what, minOf(done, total), total) }
+            }
+            override fun read(): Int = super.read().also { add(if (it >= 0) 1 else 0) }
+            override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { add(it) }
+        }
+    }
+
+    /** Takes a cancelled file away from this device and says so */
+    private fun drop(path: String) {
+        val f = File(root, path)
+        if (f.isFile) runCatching { discard(f) }.onFailure { log("✕ $path: ${it.message ?: it.javaClass.simpleName}") }
+        log(t("upload_cancelled", path))
     }
 
     private fun counted(out: java.io.OutputStream, what: String, total: Long): java.io.OutputStream {
@@ -156,7 +194,24 @@ class SyncEngine(
      */
     fun upload(storage: Storage, password: String, message: String): Int = synchronized(LOCK) {
         prepare()
+        // files cancelled while nothing was going up: gone already
+        for (p in cancelled.toList()) { cancelled.remove(p); drop(p) }
         if (nothingToUpload()) return 0
+        synchronized(CANCEL_LOCK) { uploading = true }
+        try {
+            return sendAll(storage, password, message)
+        } finally {
+            synchronized(CANCEL_LOCK) {
+                uploading = false
+                sendingNow = null
+                // cancelled when it had already gone up: it goes from here, and to the trash of the storage on
+                // the next sync, like any file deleted here
+                for (p in cancelled.toList()) { cancelled.remove(p); drop(p) }
+            }
+        }
+    }
+
+    private fun sendAll(storage: Storage, password: String, message: String): Int {
         val remote = storage.list()
         val state = State(stateDir, storage.stateName)
         if (dropDeletedThere(remote, state) > 0) state.save()
@@ -209,12 +264,24 @@ class SyncEngine(
             val size = file.length()
             val target = if (key != null) path + Crypto.SUFFIX else path
             if (tooBig(storage, path, if (key != null) Crypto.encryptedSize(size) else size)) continue
+            if (cancelled.remove(path)) { drop(path); continue }
             log("↑ $path" + if (key != null) " 🔒" else "")
-            val data = counted(exactly(file, size), "↑ $path", size)
-            val storedSha = batch.put(target, if (key != null) Crypto.encryptedSize(size) else size,
-                if (key != null) Crypto.Encrypting(data, size, key.spec) else data)
-            state.put(path, sha(file), storedSha, target)
-            n++
+            sendingNow = path
+            try {
+                val data = sending(exactly(file, size), path, size)
+                val storedSha = batch.put(target, if (key != null) Crypto.encryptedSize(size) else size,
+                    if (key != null) Crypto.Encrypting(data, size, key.spec) else data)
+                state.put(path, sha(file), storedSha, target)
+                n++
+            } catch (e: UploadCancelled) {
+                // stopped halfway: nothing of it is kept in the storage (MEGA makes the file only once all of it
+                // is there, GitHub gets it whole), so it only has to go from here
+                progress?.invoke("↑ $path", size, size)
+                cancelled.remove(path)
+                drop(path)
+            } finally {
+                sendingNow = null
+            }
         }
         batch.commit(message)
         state.save()
@@ -906,5 +973,24 @@ class SyncEngine(
         private val hashes = HashMap<String, Triple<Long, Long, String>>()
         val PLATFORMS = listOf("Android", "Windows", "Linux")
         private val LOCK = Any()
+        private const val UPLOAD_PROGRESS_MIN = 1L * 1024 * 1024
+        private val CANCEL_LOCK = Any()
+        private val cancelled: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        @Volatile private var uploading = false
+
+        /** The file going up right now ("Docs/film.mkv"), null if none */
+        @Volatile var sendingNow: String? = null
+            private set
+
+        /**
+         * Stops the upload of [path] (a path of the folder, "Docs/film.mkv") and takes the file away from this
+         * device (see [discard]) and from the storage. Returns false if no upload is running: then the caller
+         * removes the file itself (and the next sync, finding nothing, sends nothing).
+         */
+        fun cancelUpload(path: String): Boolean = synchronized(CANCEL_LOCK) {
+            if (!uploading) return false
+            cancelled += path
+            true
+        }
     }
 }

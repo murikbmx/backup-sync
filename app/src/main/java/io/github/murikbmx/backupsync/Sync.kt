@@ -81,6 +81,9 @@ object SyncLog {
         if (lines.size > 200) lines.removeRange(200, lines.size)
     }
 
+    /** Percentage of a big file going up or down (null when it is done), for the notification */
+    @Volatile var onProgress: ((String?) -> Unit)? = null
+
     fun setBusy(title: String?) = main.post { busy.value = title }
     fun setLast(text: String) = main.post { lastSync.value = text }
     fun changed() = main.post { changes.intValue++ }
@@ -106,8 +109,24 @@ object Sync {
     private fun engine(context: Context? = null) =
         SyncEngine(dir, PLATFORM, context?.filesDir ?: File(dir, ".state")) { SyncLog.add(it) }.apply {
             placeholders = false
-            progress = { what, done, total -> SyncLog.setBusy(if (done >= total) null else "$what  ${done * 100 / total}%") }
+            progress = { what, done, total ->
+                val text = if (done >= total) null else "$what  ${done * 100 / total}%"
+                SyncLog.setBusy(text)
+                SyncLog.onProgress?.invoke(text)
+            }
         }
+
+    /**
+     * Stops sending [path] ("Docs/film.mkv"): it goes from the phone (only the copy in BackupSync, the original
+     * the user picked stays where it was) and from the cloud. A file still waiting (for Wi-Fi, say) is removed now.
+     */
+    fun cancelUpload(path: String) {
+        if (SyncEngine.cancelUpload(path)) return
+        val f = File(dir, path)
+        if (f.isFile && !f.delete()) return
+        SyncLog.add(str(R.string.upload_cancelled, path))
+        SyncLog.changed()
+    }
 
     fun prepareFolder() {
         dir.mkdirs()

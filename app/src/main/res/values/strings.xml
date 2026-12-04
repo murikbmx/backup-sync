@@ -206,4 +206,6 @@
     <string name="trash_restored">Restored: %s</string>
     <string name="trash_deleted_at">deleted %s</string>
     <string name="trash_gone">Deleted for good: %s</string>
+    <string name="upload_cancelled">✕ %1$s: upload cancelled, the file was removed</string>
+    <string name="upload_cancel">Cancel</string>
 </resources>

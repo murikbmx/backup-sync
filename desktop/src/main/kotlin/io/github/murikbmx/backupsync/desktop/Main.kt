@@ -134,6 +134,25 @@ object AppState {
     private fun engine() = SyncEngine(folder.value, platform, Config.dir) { add(it) }.apply {
         // a big file: its percentage in the status line
         progress = { what, done, total -> busy.value = if (done >= total) null else "$what  ${done * 100 / total}%" }
+        // a cancelled upload: the file goes to the Recycle Bin (Windows) or the trash (Linux), not away for good
+        discard = { toSystemTrash(it) }
+    }
+
+    /** Moves [file] to the trash of the system; deletes it only if the system has no trash */
+    private fun toSystemTrash(file: File) {
+        val desktop = runCatching { Desktop.getDesktop() }.getOrNull()
+        if (desktop != null && desktop.isSupported(Desktop.Action.MOVE_TO_TRASH) && desktop.moveToTrash(file)) return
+        if (platform == "Linux") {
+            val ok = runCatching { ProcessBuilder("gio", "trash", file.absolutePath).start().waitFor() == 0 }.getOrDefault(false)
+            if (ok && !file.exists()) return
+        }
+        if (file.exists() && !file.delete()) throw java.io.IOException(s("cant_write", file.path))
+    }
+
+    /** Stops the upload shown in the status line; the file goes to the trash of the system */
+    fun cancelUpload() {
+        val path = SyncEngine.sendingNow ?: return
+        SyncEngine.cancelUpload(path)
     }
 
     fun prepare() = engine().prepare()
@@ -670,7 +689,14 @@ private fun App() {
 
             AnimatedVisibility(visible = busy != null || working) {
                 Column {
-                    Text(busy ?: s("connecting"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(busy ?: s("connecting"), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // a file going up with its percentage: it can be stopped
+                        if (busy?.startsWith("↑ ") == true && SyncEngine.sendingNow != null) {
+                            TextButton(onClick = { AppState.cancelUpload() }) { Text(s("upload_cancel")) }
+                        }
+                    }
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }

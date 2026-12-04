@@ -1,5 +1,6 @@
 package io.github.murikbmx.backupsync
 
+import io.github.murikbmx.backupsync.core.SyncEngine
 import io.github.murikbmx.backupsync.core.WrongPasswordException
 import android.app.Notification
 import android.app.NotificationChannel
@@ -77,6 +78,8 @@ class SyncService : Service() {
             startForeground(NOTIFICATION_ID, n)
         }
         handler.post { watch() }
+        // a file going up: its percentage and "Cancel" in the notification
+        SyncLog.onProgress = { text -> showProgress(text) }
         // MEGA tells about changes at once; GitHub is asked every minute (unchanged answers cost nothing)
         val prefs = Prefs(this)
         val mega = if (prefs.storage == "mega") Mega.Session.decode(prefs.megaSession) else null
@@ -98,11 +101,14 @@ class SyncService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_REFRESH) handler.post { refresh() }
+        // not through the handler: it is busy with the very upload being stopped
+        if (intent?.action == ACTION_CANCEL) intent.getStringExtra(EXTRA_PATH)?.let { Sync.cancelUpload(it) }
         return START_STICKY
     }
 
     override fun onDestroy() {
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network) }
+        SyncLog.onProgress = null
         watch?.stop()
         watch = null
         observers.forEach { it.stopWatching() }
@@ -220,19 +226,43 @@ class SyncService : Service() {
         nm.createNotificationChannel(NotificationChannel(ERRORS, str(R.string.error_channel), NotificationManager.IMPORTANCE_DEFAULT))
     }
 
-    private fun notification(text: String): Notification {
+    private fun notification(text: String, cancelPath: String? = null, percent: Int = -1): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        return Notification.Builder(this, CHANNEL)
+        val b = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Backup Sync")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .build()
+        if (percent >= 0) b.setProgress(100, percent, false)
+        if (cancelPath != null) {
+            val cancel = PendingIntent.getService(
+                this, 3, Intent(this, SyncService::class.java).setAction(ACTION_CANCEL).putExtra(EXTRA_PATH, cancelPath),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            b.addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, str(R.string.upload_cancel), cancel).build())
+        }
+        return b.build()
+    }
+
+    private var progressShown = 0L
+
+    /** A file going up: its name, percentage and "Cancel"; back to the usual text when it is done */
+    private fun showProgress(text: String?) {
+        val path = SyncEngine.sendingNow
+        if (text == null || !text.startsWith("↑ ") || path == null) {
+            if (progressShown != 0L) { progressShown = 0L; update(str(R.string.sync_on)) }
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - progressShown < 1_000) return // the system drops notifications that come too often
+        progressShown = now
+        val percent = text.substringAfterLast("  ").removeSuffix("%").toIntOrNull() ?: -1
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text, path, percent)) }
     }
 
     private fun update(text: String) {
@@ -249,6 +279,8 @@ class SyncService : Service() {
         private const val GITHUB_REFRESH_MS = 60_000L
         private const val MEGA_REFRESH_MS = 10 * 60_000L
         private const val ACTION_REFRESH = "refresh"
+        private const val ACTION_CANCEL = "cancel"
+        private const val EXTRA_PATH = "path"
 
         fun canRun(context: Context) = Prefs(context).configured && Sync.hasFilesAccess()
 

@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudUpload
@@ -285,6 +286,12 @@ private fun CloudScreen(onClose: () -> Unit) {
                             }
                         },
                         trailingContent = {
+                            // stopped: the copy goes from the phone and nothing stays in the cloud
+                            if (sending) IconButton(onClick = {
+                                val path = e.path
+                                pending = pending - path
+                                scope.launch(Dispatchers.IO) { Sync.cancelUpload(path) }
+                            }) { Icon(Icons.Outlined.Close, str(R.string.upload_cancel)) }
                             if (!sending) run {
                                 Box {
                                     IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, str(R.string.cloud_folder_actions)) }

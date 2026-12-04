@@ -209,4 +209,6 @@
     <string name="trash_restored">Восстановлен: %s</string>
     <string name="trash_deleted_at">удалён %s</string>
     <string name="trash_gone">Удалён насовсем: %s</string>
+    <string name="upload_cancelled">✕ %1$s: загрузка отменена, файл убран</string>
+    <string name="upload_cancel">Отменить</string>
 </resources>

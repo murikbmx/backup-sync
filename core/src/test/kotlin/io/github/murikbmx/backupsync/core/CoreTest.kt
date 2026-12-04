@@ -425,4 +425,27 @@ class CoreTest {
         linux.upload(storage, "", "test")
         assertTrue("c.txt" in linux.index(storage).files)
     }
+
+    @Test
+    fun cancelledUploadLeavesNothing() {
+        for (password in listOf("", "secret")) {
+            val storage = MemoryStorage()
+            val pc = SyncEngine(tempDir(), "Windows", tempDir()) {}
+            pc.prepare()
+            assertTrue(!SyncEngine.cancelUpload("big.bin"), "nothing going up")
+            File(pc.dir, "big.bin").writeBytes(data(3 * 1024 * 1024))
+            File(pc.dir, "a.txt").writeText("hello")
+            val discarded = ArrayList<String>()
+            pc.discard = { discarded += it.name; it.delete() }
+            // stopped as soon as its percentage shows
+            pc.progress = { what, done, total -> if (what == "↑ big.bin" && done < total) SyncEngine.cancelUpload("big.bin") }
+            assertEquals(1, pc.upload(storage, password, "test"))
+            assertTrue(storage.files.keys.none { it.startsWith("big.bin") }, "nothing of it in the storage")
+            assertTrue(storage.files.keys.any { it.startsWith("a.txt") }, "the others go up")
+            assertEquals(listOf("big.bin"), discarded)
+            assertTrue(!File(pc.dir, "big.bin").exists())
+            assertEquals(null, SyncEngine.sendingNow)
+            assertEquals(0, pc.upload(storage, password, "test"), "nothing left to send")
+        }
+    }
 }

@@ -314,7 +314,15 @@ private fun App() {
             item {
                 AnimatedVisibility(visible = busy != null || working) {
                     Column {
-                        Text(busy ?: str(R.string.connecting), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(busy ?: str(R.string.connecting), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // a file going up with its percentage: it can be stopped
+                            val sendingPath = SyncEngine.sendingNow
+                            if (busy?.startsWith("↑ ") == true && sendingPath != null) {
+                                TextButton(onClick = { Sync.cancelUpload(sendingPath) }) { Text(str(R.string.upload_cancel)) }
+                            }
+                        }
                         Spacer(Modifier.height(6.dp))
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
