@@ -136,6 +136,7 @@ object SystemIntegration {
         e += Triple("$dirKey\\command", null, cmd("info"))
         regImport(e)
         run("ie4uinit.exe", "-show") // icons of the new file type
+        writeStarter(exe, Config.autostart)
     }
 
     private fun registerLinux(exe: String) {
@@ -285,13 +286,47 @@ object SystemIntegration {
     // -------------------- autostart --------------------
 
     private const val RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+    /**
+     * Windows: what runs at sign-in is a small script in the settings folder, not the app itself. If the app is
+     * there, it starts it (when starting with the system is on). If the app was uninstalled (the msi cannot remove
+     * what the app added for the user), it removes the Explorer item, the placeholder file type, the right-click
+     * entries and itself, so nothing dead is left behind.
+     */
+    private fun writeStarter(exe: String, autostart: Boolean) {
+        val vbs = File(Config.dir, "start.vbs")
+        fun q(text: String) = text.replace("\"", "\"\"") // a quote inside a VBScript string
+        val classes = "HKCU\\Software\\Classes"
+        val keys = NAMESPACES + CLASS_KEY + listOf(
+            "$classes\\.cloud", "$classes\\BackupSync.Cloud",
+            "$classes\\*\\shell\\BackupSync.Menu", "$classes\\*\\shell\\BackupSync.Free",
+            "$classes\\Directory\\shell\\BackupSync.Menu",
+        )
+        val text = buildString {
+            append("' Backup Sync: starts the app at sign-in, or cleans up after it was uninstalled\r\n")
+            append("Set fso = CreateObject(\"Scripting.FileSystemObject\")\r\n")
+            append("Set sh = CreateObject(\"WScript.Shell\")\r\n")
+            append("exe = \"${q(exe)}\"\r\n")
+            append("If fso.FileExists(exe) Then\r\n")
+            if (autostart) append("  sh.Run \"\"\"\" & exe & \"\"\" --minimized\", 1, False\r\n")
+            append("Else\r\n")
+            for (k in keys) append("  sh.Run \"reg delete \"\"${q(k)}\"\" /f\", 0, True\r\n")
+            append("  sh.Run \"reg delete \"\"${q(HIDE_ON_DESKTOP)}\"\" /v $CLSID /f\", 0, True\r\n")
+            append("  sh.Run \"reg delete \"\"${q(RUN_KEY)}\"\" /v BackupSync /f\", 0, True\r\n")
+            append("  fso.DeleteFile WScript.ScriptFullName\r\n")
+            append("End If\r\n")
+        }
+        Config.dir.mkdirs()
+        // UTF-16 with a BOM: the path of the app may have letters of any language
+        vbs.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + text.toByteArray(Charsets.UTF_16LE))
+        run("reg", "add", RUN_KEY, "/v", "BackupSync", "/t", "REG_SZ", "/d", "wscript.exe //B //Nologo \"${vbs.absolutePath}\"", "/f")
+    }
     private val desktopFile = File(System.getProperty("user.home"), ".config/autostart/backup-sync.desktop")
 
     fun setAutostart(on: Boolean) {
         val exe = launcher ?: return
         if (isWindows) {
-            if (on) run("reg", "add", RUN_KEY, "/v", "BackupSync", "/t", "REG_SZ", "/d", "\"$exe\" --minimized", "/f")
-            else run("reg", "delete", RUN_KEY, "/v", "BackupSync", "/f")
+            writeStarter(exe, on)
         } else {
             if (on) {
                 desktopFile.parentFile.mkdirs()

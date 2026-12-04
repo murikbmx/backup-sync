@@ -145,6 +145,15 @@
     <string name="edited_here">edited here</string>
     <string name="kept_edited">⚠ %1$s changed in the cloud and here: your version is kept as %2$s</string>
     <string name="cloud_search">Search</string>
+    <string name="waiting_wifi">Waiting for Wi-Fi: automatic sync does not use mobile data</string>
+    <string name="error_title">Backup Sync: sync failed</string>
+    <string name="error_channel">Errors</string>
+    <string name="update_available">Version %s is out</string>
+    <string name="update_install">Update</string>
+    <string name="update_downloading">Downloading version %s…</string>
+    <string name="update_no_file">The release has no file for this system</string>
+    <string name="update_started">Installing version %s: the app starts again by itself</string>
+    <string name="update_allow">Allow Backup Sync to install apps, then tap Update again</string>
     <string name="cloud_state_local">From %1$s · %2$s · downloaded</string>
     <string name="cloud_state_cloud">From %1$s · %2$s · in the cloud, takes no space</string>
     <string name="cloud_info_path">Path: %s</string>

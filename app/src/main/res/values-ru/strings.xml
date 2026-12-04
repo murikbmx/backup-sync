@@ -148,6 +148,15 @@
     <string name="edited_here">изменён здесь</string>
     <string name="kept_edited">⚠ %1$s изменился и в облаке, и здесь: твоя версия сохранена как %2$s</string>
     <string name="cloud_search">Поиск</string>
+    <string name="waiting_wifi">Ждёт Wi-Fi: автосинхронизация не тратит мобильный интернет</string>
+    <string name="error_title">Backup Sync: ошибка синхронизации</string>
+    <string name="error_channel">Ошибки</string>
+    <string name="update_available">Вышла версия %s</string>
+    <string name="update_install">Обновить</string>
+    <string name="update_downloading">Скачивается версия %s…</string>
+    <string name="update_no_file">В релизе нет файла для этой системы</string>
+    <string name="update_started">Ставится версия %s: программа сама запустится снова</string>
+    <string name="update_allow">Разреши Backup Sync устанавливать приложения и нажми «Обновить» ещё раз</string>
     <string name="cloud_state_local">С %1$s · %2$s · скачан</string>
     <string name="cloud_state_cloud">С %1$s · %2$s · в облаке, место не занимает</string>
     <string name="cloud_info_path">Путь: %s</string>

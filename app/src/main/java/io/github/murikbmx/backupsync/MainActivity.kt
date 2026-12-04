@@ -1,6 +1,7 @@
 package io.github.murikbmx.backupsync
 
 import io.github.murikbmx.backupsync.core.Mega
+import io.github.murikbmx.backupsync.core.Updates
 import io.github.murikbmx.backupsync.core.MegaException
 import io.github.murikbmx.backupsync.core.SyncEngine
 import io.github.murikbmx.backupsync.core.WrongPasswordException
@@ -160,6 +161,49 @@ private fun App() {
 
     LaunchedEffect(Unit) { if (SyncLog.lastSync.value.isEmpty()) SyncLog.setLast(prefs.lastSync) }
 
+    // a newer release on GitHub: a card at the top, one tap downloads the apk and opens the installer
+    var update by remember { mutableStateOf<Updates.Release?>(null) }
+    LaunchedEffect(Unit) {
+        val current = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: return@LaunchedEffect
+        val r = withContext(Dispatchers.IO) { Updates.latest() }
+        if (r != null && Updates.newer(r.version, current)) update = r
+    }
+    fun installUpdate(r: Updates.Release) {
+        if (!context.packageManager.canRequestPackageInstalls()) {
+            context.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
+            scope.launch { snackbar.showSnackbar(str(R.string.update_allow)) }
+            return
+        }
+        working = true
+        scope.launch {
+            val apk = try {
+                withContext(Dispatchers.IO) {
+                    val (_, url) = r.file(".apk") ?: throw java.io.IOException(str(R.string.update_no_file))
+                    val f = File(context.cacheDir, "update.apk")
+                    val title = str(R.string.update_downloading, r.version)
+                    SyncLog.setBusy(title)
+                    try {
+                        Updates.download(url, f) { done, total -> SyncLog.setBusy(if (total > 0) "$title  ${done * 100 / total}%" else title) }
+                    } finally {
+                        SyncLog.setBusy(null)
+                    }
+                    f
+                }
+            } catch (e: Exception) {
+                snackbar.showSnackbar(errorText(e))
+                null
+            }
+            working = false
+            if (apk != null) {
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
     fun refresh() {
         filesAccess = Sync.hasFilesAccess()
         if (filesAccess) {
@@ -243,6 +287,20 @@ private fun App() {
                         Text(busy ?: str(R.string.connecting), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(6.dp))
                         LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                }
+            }
+
+            update?.let { r ->
+                item {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                    ) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(str(R.string.update_available, r.version), Modifier.weight(1f), color = MaterialTheme.colorScheme.onTertiaryContainer)
+                            Button(onClick = { installUpdate(r) }, enabled = !working) { Text(str(R.string.update_install)) }
+                        }
                     }
                 }
             }

@@ -94,6 +94,7 @@ import io.github.murikbmx.backupsync.core.MegaStorage
 import io.github.murikbmx.backupsync.core.MegaWatch
 import io.github.murikbmx.backupsync.core.Storage
 import io.github.murikbmx.backupsync.core.SyncEngine
+import io.github.murikbmx.backupsync.core.Updates
 import io.github.murikbmx.backupsync.core.Texts
 import io.github.murikbmx.backupsync.core.WrongPasswordException
 import kotlinx.coroutines.CoroutineScope
@@ -212,6 +213,65 @@ object AppState {
     private fun finish(text: String) {
         Config.lastSync = text
         lastSync.value = text
+    }
+
+    // -------------------- new versions --------------------
+
+    /** The installed version (set by jpackage); null when run from Gradle */
+    val version: String? = System.getProperty("jpackage.app-version")
+
+    /** A newer release than this one, once found */
+    val update = mutableStateOf<Updates.Release?>(null)
+
+    /** Looks for a new version now and then (every 6 hours) */
+    fun watchUpdates(scope: CoroutineScope) {
+        val current = version ?: return
+        scope.launch(Dispatchers.IO) {
+            while (true) {
+                val r = Updates.latest()
+                if (r != null && Updates.newer(r.version, current) && update.value?.version != r.version) {
+                    update.value = r
+                    add(s("update_available", r.version))
+                }
+                delay(6 * 60 * 60_000L)
+            }
+        }
+    }
+
+    /**
+     * Downloads the new version and starts its installer: Linux asks for the password (pkexec) and installs the
+     * package, which closes this app and starts the new one; Windows opens the msi, which does the same.
+     */
+    fun installUpdate(r: Updates.Release): String {
+        val windows = SystemIntegration.isWindows
+        val apt = File("/usr/bin/apt-get").exists()
+        val ending = when {
+            windows -> "-windows-x64.msi"
+            apt -> "-linux-amd64.deb"
+            else -> "-linux-x86_64.rpm"
+        }
+        val (name, url) = r.file(ending) ?: throw java.io.IOException(s("update_no_file"))
+        val file = File(System.getProperty("java.io.tmpdir"), name)
+        val title = s("update_downloading", r.version)
+        busy.value = title
+        try {
+            Updates.download(url, file) { done, total -> busy.value = if (total > 0) "$title  ${done * 100 / total}%" else title }
+        } finally {
+            busy.value = null
+        }
+        val discard = ProcessBuilder.Redirect.DISCARD
+        if (windows) {
+            ProcessBuilder("msiexec", "/i", file.absolutePath).redirectOutput(discard).redirectError(discard).start()
+            return s("update_started", r.version)
+        }
+        val cmd = if (apt) listOf("pkexec", "apt-get", "install", "-y", file.absolutePath)
+        else listOf("pkexec", "rpm", "-U", file.absolutePath)
+        val ok = runCatching { ProcessBuilder(cmd).redirectOutput(discard).redirectError(discard).start().waitFor() == 0 }.getOrDefault(false)
+        if (!ok) {
+            // no pkexec, or the password window was closed: the system installer then
+            runCatching { ProcessBuilder("xdg-open", file.absolutePath).redirectOutput(discard).redirectError(discard).start() }
+        }
+        return s("update_started", r.version)
     }
 }
 
@@ -358,6 +418,7 @@ fun main(args: Array<String>) {
     if (CloudWindow.handle(args)) return
     AutoSync.restart()
     SystemIntegration.restartAfterUpdate { windowShown }
+    AppState.watchUpdates(CoroutineScope(SupervisorJob() + Dispatchers.IO))
     Thread {
         runCatching { SystemIntegration.registerCloudFiles(Config.folder, SyncEngine.PLATFORMS) }
     }.start()
@@ -525,6 +586,18 @@ private fun App() {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Backup Sync", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+
+            AppState.update.value?.let { r ->
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                ) {
+                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(s("update_available", r.version), Modifier.weight(1f), color = MaterialTheme.colorScheme.onTertiaryContainer)
+                        Button(onClick = { run { AppState.installUpdate(r) } }, enabled = !working) { Text(s("update_install")) }
+                    }
+                }
+            }
 
             AnimatedVisibility(visible = busy != null || working) {
                 Column {

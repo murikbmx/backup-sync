@@ -10,6 +10,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.FileObserver
 import android.os.Handler
@@ -41,6 +44,25 @@ class SyncService : Service() {
     private val quickRefresh = Runnable { refresh() }
     private var watch: MegaWatch? = null
 
+    /** Something waits for Wi-Fi: automatic syncing does not use mobile data */
+    @Volatile private var waitingUpload = false
+    @Volatile private var waitingRefresh = false
+    private var lastError: String? = null
+
+    private fun onWifi(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    private val network = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) return
+            if (waitingUpload) schedule(1_000)
+            if (waitingRefresh) { handler.removeCallbacks(quickRefresh); handler.postDelayed(quickRefresh, 1_000) }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -67,6 +89,7 @@ class SyncService : Service() {
         }
         schedule(0) // catch up with what changed while the service was not running
         handler.post(refreshTask)
+        runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network, handler) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -79,6 +102,7 @@ class SyncService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network) }
         watch?.stop()
         watch = null
         observers.forEach { it.stopWatching() }
@@ -125,10 +149,17 @@ class SyncService : Service() {
             stopSelf()
             return
         }
+        if (!onWifi()) {
+            waitingUpload = true
+            update(str(R.string.waiting_wifi))
+            return
+        }
+        waitingUpload = false
         try {
             val n = Sync.upload(this)
             if (n > 0) SyncLog.add(str(R.string.auto_uploaded, n))
             update(str(R.string.sync_on))
+            clearError()
         } catch (e: Exception) {
             fail(e)
             schedule(RETRY_MS)
@@ -137,8 +168,14 @@ class SyncService : Service() {
 
     private fun refresh() {
         if (!canRun(this)) return
+        if (!onWifi()) {
+            waitingRefresh = true
+            return
+        }
+        waitingRefresh = false
         try {
             Sync.refresh(this)
+            clearError()
         } catch (e: Exception) {
             fail(e)
         }
@@ -148,6 +185,27 @@ class SyncService : Service() {
         val msg = if (e is WrongPasswordException) str(R.string.password_mismatch) else e.message ?: e.javaClass.simpleName
         SyncLog.add(str(R.string.auto_error, msg))
         update(str(R.string.error_retry, msg))
+        // a separate notice that is seen (the one above is silent); once per kind of error
+        if (msg != lastError) {
+            lastError = msg
+            val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            val n = Notification.Builder(this, ERRORS)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(str(R.string.error_title))
+                .setContentText(msg)
+                .setStyle(Notification.BigTextStyle().bigText(msg))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build()
+            runCatching { getSystemService(NotificationManager::class.java).notify(ERROR_ID, n) }
+        }
+    }
+
+    /** Things work again: the error notice goes */
+    private fun clearError() {
+        if (lastError == null) return
+        lastError = null
+        getSystemService(NotificationManager::class.java).cancel(ERROR_ID)
     }
 
     private fun createChannel() {
@@ -157,6 +215,7 @@ class SyncService : Service() {
                 setShowBadge(false)
             }
         )
+        nm.createNotificationChannel(NotificationChannel(ERRORS, str(R.string.error_channel), NotificationManager.IMPORTANCE_DEFAULT))
     }
 
     private fun notification(text: String): Notification {
@@ -181,6 +240,8 @@ class SyncService : Service() {
     companion object {
         private const val CHANNEL = "auto"
         private const val NOTIFICATION_ID = 1
+        private const val ERRORS = "errors"
+        private const val ERROR_ID = 2
         private const val DEBOUNCE_MS = 2_000L
         private const val RETRY_MS = 60_000L
         private const val GITHUB_REFRESH_MS = 60_000L
