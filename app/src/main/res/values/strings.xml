@@ -20,6 +20,7 @@
     <string name="importing">Importing from GitHub</string>
     <string name="skipped_big">⚠ skipped %1$s: larger than %2$d MB</string>
     <string name="cant_write">Could not write %s</string>
+    <string name="file_changed">The file changed while it was being uploaded; it will go up again</string>
     <string name="wrong_password">Wrong password</string>
     <string name="not_encrypted">The file is not encrypted by Backup Sync</string>
     <string name="gh_401">GitHub: the token is invalid or expired (401)</string>

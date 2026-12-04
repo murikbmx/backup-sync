@@ -3,6 +3,7 @@ package io.github.murikbmx.backupsync.core
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 /**
  * Syncs a folder with the backup storage (a GitHub repo or a MEGA folder). Both have one subfolder per system
@@ -69,10 +70,11 @@ class SyncEngine(
         if (password.isEmpty()) {
             var n = 0
             for ((path, file) in local) {
-                if (remote[path]?.sha == GitHub.blobSha(file)) continue
-                if (tooBig(path, file)) continue
+                if (remote[path]?.sha == sha(file)) continue
+                if (tooBig(storage, path, file.length())) continue
                 log("↑ $path")
-                batch.put(path, file.readBytes())
+                val size = file.length()
+                batch.put(path, size, exactly(file, size))
                 n++
             }
             legacy(remote, local.keys).forEach(batch::delete)
@@ -83,22 +85,22 @@ class SyncEngine(
         val meta = remote[Crypto.META_FILE]
         val key = if (meta != null) {
             // the password must be the one the backup was encrypted with
-            Crypto.key(password, storage.read(meta).decodeToString())
+            Crypto.key(password, storage.readBytes(meta).decodeToString())
         } else {
             Crypto.newKey(password).also { batch.put(Crypto.META_FILE, it.meta.toString(2).toByteArray()) }
         }
         val state = State(stateDir, storage.stateName)
         var n = 0
         for ((path, file) in local) {
-            val plain = GitHub.blobSha(file)
+            val plain = sha(file)
             val remotePath = path + Crypto.SUFFIX
             val stored = remote[remotePath]?.sha
             if (state.plain(path) == plain && stored != null && stored == state.remote(path)) continue
-            if (tooBig(path, file)) continue
+            val size = file.length()
+            if (tooBig(storage, path, Crypto.encryptedSize(size))) continue
             log("↑ $path 🔒")
-            val bytes = Crypto.encrypt(file.readBytes(), key.spec)
-            batch.put(remotePath, bytes)
-            state.put(path, plain, GitHub.blobSha(bytes))
+            val storedSha = batch.put(remotePath, Crypto.encryptedSize(size), Crypto.Encrypting(exactly(file, size), size, key.spec))
+            state.put(path, plain, storedSha)
             n++
         }
         legacy(remote, local.keys.map { it + Crypto.SUFFIX }.toSet()).forEach(batch::delete)
@@ -128,7 +130,7 @@ class SyncEngine(
         val remote = storage.list()
         val key = remote[Crypto.META_FILE]?.let { meta ->
             if (password.isNullOrEmpty()) throw WrongPasswordException()
-            Crypto.key(password, storage.read(meta).decodeToString())
+            Crypto.key(password, storage.readBytes(meta).decodeToString())
         }
         val state = State(stateDir, storage.stateName)
         val rootPath = root.canonicalPath + File.separator
@@ -143,15 +145,13 @@ class SyncEngine(
             val file = if ('/' in path) File(root, path) else File(dir, path)
             if (!file.canonicalPath.startsWith(rootPath)) continue
             if (file.isFile) {
-                val local = GitHub.blobSha(file)
+                val local = sha(file)
                 if (!encrypted && local == stored.sha) continue
                 if (encrypted && state.remote(path) == stored.sha && state.plain(path) == local) continue
             }
             log("↓ $path" + if (encrypted) " 🔓" else "")
-            val data = storage.read(stored)
-            val bytes = if (encrypted) Crypto.decrypt(data, key!!.spec) else data
-            write(file, bytes)
-            if (encrypted) state.put(path, GitHub.blobSha(bytes), stored.sha)
+            receive(storage, stored, if (encrypted) key else null, file)
+            if (encrypted) state.put(path, sha(file), stored.sha)
             n++
         }
         state.save()
@@ -168,7 +168,7 @@ class SyncEngine(
         val name: String get() = path.substringAfterLast('/')
         val platform: String get() = path.substringBefore('/')
         /** plain size, -1 if unknown */
-        val size: Long get() = if (remote.size < 0) -1 else if (encrypted) maxOf(0, remote.size - Crypto.OVERHEAD) else remote.size
+        val size: Long get() = if (remote.size < 0) -1 else if (encrypted) Crypto.plainSize(remote.size) else remote.size
     }
 
     private fun cloudFiles(remote: Map<String, Storage.Remote>): Map<String, CloudFile> {
@@ -244,11 +244,11 @@ class SyncEngine(
                 if (real.isFile) {
                     if (ph.isFile) ph.delete()
                     if (cf.platform == platform) continue // the device has it: uploads keep the storage up to date
-                    val changed = if (cf.encrypted) state.remote(path) != cf.remote.sha else GitHub.blobSha(real) != cf.remote.sha
+                    val changed = if (cf.encrypted) state.remote(path) != cf.remote.sha else sha(real) != cf.remote.sha
                     if (!changed) continue
                     if (cf.encrypted) {
                         if (password.isEmpty()) continue
-                        key = key ?: Crypto.key(password, storage.read(remote[Crypto.META_FILE]!!).decodeToString())
+                        key = key ?: Crypto.key(password, storage.readBytes(remote[Crypto.META_FILE]!!).decodeToString())
                     }
                     fetch(storage, cf, key, real, state)
                     n++
@@ -289,10 +289,8 @@ class SyncEngine(
 
     private fun fetch(storage: Storage, cf: CloudFile, key: Crypto.Key?, target: File, state: State) {
         log("↓ ${cf.path}" + if (cf.encrypted) " 🔓" else "")
-        val data = storage.read(cf.remote)
-        val bytes = if (cf.encrypted) Crypto.decrypt(data, key!!.spec) else data
-        write(target, bytes)
-        state.put(cf.path, GitHub.blobSha(bytes), cf.remote.sha)
+        receive(storage, cf.remote, if (cf.encrypted) key!! else null, target)
+        state.put(cf.path, sha(target), cf.remote.sha)
     }
 
     /** The file in the storage; null if it is no longer there */
@@ -305,7 +303,7 @@ class SyncEngine(
         badName(path)?.let { throw IOException(t("cloud_bad_name", path, it)) }
         val key = if (cf.encrypted) {
             if (password.isEmpty()) throw WrongPasswordException()
-            Crypto.key(password, storage.read(remote[Crypto.META_FILE]!!).decodeToString())
+            Crypto.key(password, storage.readBytes(remote[Crypto.META_FILE]!!).decodeToString())
         } else null
         val state = State(stateDir, storage.stateName)
         val real = File(root, path)
@@ -323,7 +321,7 @@ class SyncEngine(
         val real = File(root, path)
         val cf = cloudFiles(storage.list())[path] ?: throw IOException(t("cloud_gone", path))
         if (real.isFile) {
-            val local = GitHub.blobSha(real)
+            val local = sha(real)
             val state = State(stateDir, storage.stateName)
             val same = if (cf.encrypted) state.plain(path) == local && state.remote(path) == cf.remote.sha
             else local == cf.remote.sha
@@ -347,16 +345,61 @@ class SyncEngine(
         log("✕ $path")
     }
 
-    private fun tooBig(path: String, file: File): Boolean {
-        if (file.length() <= MAX_FILE) return false
-        log(t("skipped_big", path, MAX_FILE / 1024 / 1024))
+    private fun tooBig(storage: Storage, path: String, stored: Long): Boolean {
+        if (stored <= storage.maxFile) return false
+        reportOnce("big:$path", t("skipped_big", path, storage.maxFile / 1024 / 1024))
         return true
     }
 
-    private fun write(file: File, bytes: ByteArray) {
+    /**
+     * The git hash of a local file. Remembered while the file keeps its size and time,
+     * so big files are not read again on every check.
+     */
+    private fun sha(file: File): String {
+        val k = file.absolutePath
+        val len = file.length()
+        val time = file.lastModified()
+        synchronized(hashes) { hashes[k]?.let { (l, t, h) -> if (l == len && t == time) return h } }
+        val h = GitHub.blobSha(file)
+        synchronized(hashes) { hashes[k] = Triple(len, time, h) }
+        return h
+    }
+
+    /** [size] bytes of [file]; fails if the file gets shorter meanwhile (more bytes are left for the next time) */
+    private fun exactly(file: File, size: Long): InputStream = object : InputStream() {
+        private val input = file.inputStream().buffered(256 * 1024)
+        private var left = size
+        override fun read(): Int {
+            if (left == 0L) return -1
+            val b = input.read()
+            if (b < 0) throw IOException(t("file_changed"))
+            left--
+            return b
+        }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (left == 0L) return -1
+            if (len == 0) return 0
+            val r = input.read(b, off, minOf(len.toLong(), left).toInt())
+            if (r < 0) throw IOException(t("file_changed"))
+            left -= r
+            return r
+        }
+        override fun close() = input.close()
+    }
+
+    /** Downloads [stored] (decrypted with [key] if given) into [file], through a ".part" file */
+    private fun receive(storage: Storage, stored: Storage.Remote, key: Crypto.Key?, file: File) {
         file.parentFile?.mkdirs()
         val tmp = File(file.path + ".part")
-        tmp.writeBytes(bytes)
+        try {
+            tmp.outputStream().buffered(256 * 1024).use { out ->
+                if (key != null) Crypto.Decrypting(out, key.spec).use { storage.read(stored, it) }
+                else storage.read(stored, out)
+            }
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        }
         if (!tmp.renameTo(file)) {
             file.delete()
             if (!tmp.renameTo(file)) throw IOException(t("cant_write", file.path))
@@ -372,7 +415,8 @@ class SyncEngine(
         /** Paths that could not be shown, reported once each while the app runs (not on every check) */
         private val reported = HashSet<String>()
         private val RESERVED = setOf("CON", "PRN", "AUX", "NUL") + (1..9).flatMap { listOf("COM$it", "LPT$it") }
-        const val MAX_FILE = 50L * 1024 * 1024
+        /** Hashes of local files: path -> size, time, hash */
+        private val hashes = HashMap<String, Triple<Long, Long, String>>()
         val PLATFORMS = listOf("Android", "Windows", "Linux")
         private val LOCK = Any()
     }

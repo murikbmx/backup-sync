@@ -1,5 +1,10 @@
 package io.github.murikbmx.backupsync.core
 
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.DigestInputStream
+import java.security.MessageDigest
+
 /**
  * The backup in the folder [FOLDER] of the MEGA Cloud Drive. The git hash of the stored bytes is kept
  * in the (encrypted) attributes of each file, so changes are found without downloading.
@@ -43,10 +48,13 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
         return files.mapValues { (_, n) -> Storage.Remote(n.handle, n.attrs.optString(HASH_ATTR), n.size) }
     }
 
-    override fun read(file: Storage.Remote): ByteArray {
+    override fun read(file: Storage.Remote, out: OutputStream) {
         val node = files.values.firstOrNull { it.handle == file.id } ?: throw MegaException(-9, t("mega_error", -9))
-        return mega.download(node)
+        mega.download(node, out)
     }
+
+    /** Files go up and down in pieces: any size */
+    override val maxFile = Long.MAX_VALUE
 
     private fun folder(path: String): String {
         folders[path]?.let { return it }
@@ -57,12 +65,21 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
     }
 
     override fun begin(): Storage.Batch = object : Storage.Batch {
-        override fun put(path: String, bytes: ByteArray) {
+        override fun put(path: String, size: Long, data: InputStream): String {
             if (folders.isEmpty()) load()
             val old = files[path]
             val parent = folder(path.substringBeforeLast('/', ""))
-            mega.upload(parent, path.substringAfterLast('/'), bytes, mapOf(HASH_ATTR to GitHub.blobSha(bytes)))
+            // the git hash of the bytes, counted while they go up
+            val md = MessageDigest.getInstance("SHA-1").apply { update("blob $size\u0000".toByteArray()) }
+            var sha = ""
+            DigestInputStream(data, md).use { input ->
+                mega.upload(parent, path.substringAfterLast('/'), size, input) {
+                    sha = md.digest().joinToString("") { "%02x".format(it) }
+                    mapOf(HASH_ATTR to sha)
+                }
+            }
             if (old != null && rubbish.isNotEmpty()) mega.trash(old.handle, rubbish)
+            return sha
         }
 
         override fun delete(path: String) {

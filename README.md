@@ -22,7 +22,7 @@ Keeps a backup folder in sync with a private GitHub repo or a MEGA cloud. Androi
   Desktop: while the app runs; closing the window keeps it in the tray. It can start with the system.
 - **Drive letter** (Windows): the backup folder shows up in This PC as a drive (the last free letter, usually Z:) labelled
   "Backup Sync" with the app icon, holding the Android, Windows and Linux folders (`subst`, set again on every start).
-- Files up to 50 MB.
+- Files of any size with MEGA (sent in pieces); up to 50 MB with GitHub.
 
 ## Storage
 - **GitHub**: a private repo; every export is a commit, so the history of every file is kept.

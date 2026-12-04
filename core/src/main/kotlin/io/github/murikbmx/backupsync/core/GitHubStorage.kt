@@ -1,5 +1,8 @@
 package io.github.murikbmx.backupsync.core
 
+import java.io.InputStream
+import java.io.OutputStream
+
 /** The backup repo: every batch is one commit */
 class GitHubStorage(token: String, repo: String) : Storage {
     private val gh = GitHub(token, repo)
@@ -12,12 +15,18 @@ class GitHubStorage(token: String, repo: String) : Storage {
         return gh.files(h).mapValues { (_, b) -> Storage.Remote(b.sha, b.sha, b.size) }
     }
 
-    override fun read(file: Storage.Remote): ByteArray = gh.blob(file.id)
+    override fun read(file: Storage.Remote, out: OutputStream) = out.write(gh.blob(file.id))
+
+    /** GitHub refuses files over 100 MB, and blobs go through the API whole, in memory */
+    override val maxFile = 50L * 1024 * 1024
 
     override fun begin(): Storage.Batch = object : Storage.Batch {
         val entries = ArrayList<GitHub.Entry>()
-        override fun put(path: String, bytes: ByteArray) {
-            entries += GitHub.Entry(path, gh.createBlob(bytes))
+        override fun put(path: String, size: Long, data: InputStream): String {
+            val bytes = data.use { it.readBytes() }
+            val sha = gh.createBlob(bytes)
+            entries += GitHub.Entry(path, sha)
+            return sha
         }
         override fun delete(path: String) {
             entries += GitHub.Entry(path, null)

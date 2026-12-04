@@ -30,7 +30,7 @@ jobs:
           gradle-version: "8.14.3"
 
       - name: Build release apk
-        run: gradle --no-daemon :app:assembleRelease
+        run: gradle --no-daemon :core:test :app:assembleRelease
 
       - name: Sign with the own key
         env:

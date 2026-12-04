@@ -19,6 +19,7 @@
     <string name="importing">Импорт с GitHub</string>
     <string name="skipped_big">⚠ пропущен %1$s: больше %2$d МБ</string>
     <string name="cant_write">Не удалось записать %s</string>
+    <string name="file_changed">Файл изменился во время загрузки, он уйдёт заново</string>
     <string name="wrong_password">Неверный пароль</string>
     <string name="not_encrypted">Файл не зашифрован Backup Sync</string>
     <string name="gh_401">GitHub: токен не подходит или истёк (401)</string>

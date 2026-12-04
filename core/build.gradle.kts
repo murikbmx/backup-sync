@@ -11,3 +11,11 @@ dependencies {
     // part of Android itself: the Android app excludes it
     implementation("org.json:json:20240303")
 }
+
+dependencies {
+    testImplementation(kotlin("test"))
+}
+
+tasks.test {
+    useJUnitPlatform()
+}

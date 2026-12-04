@@ -3,6 +3,8 @@ package io.github.murikbmx.backupsync.core
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.URL
@@ -251,39 +253,45 @@ class Mega(private var session: Session? = null) {
 
     // -------------------- files --------------------
 
-    /** Uploads [data] as [name] into [parent]; [extra] goes into the encrypted attributes */
-    fun upload(parent: String, name: String, data: ByteArray, extra: Map<String, String> = emptyMap()): String {
+    /**
+     * Uploads [size] bytes read from [input] as [name] into [parent], in pieces: little memory for any size,
+     * and a failed piece is sent again, not the whole file. [extra] goes into the encrypted attributes;
+     * it is asked for once all bytes are read.
+     */
+    fun upload(parent: String, name: String, size: Long, input: InputStream, extra: () -> Map<String, String> = { emptyMap() }): String {
         val s = requireSession()
         val ul = ByteArray(24).also(random::nextBytes) // AES key + nonce (+ 8 unused bytes)
         val key = ul.copyOfRange(0, 16)
         val nonce = ul.copyOfRange(16, 24)
 
         // ssl 2: an https address (Android refuses plain http), forced anyway
-        val target = https((api(JSONObject().put("a", "u").put("ssl", 2).put("s", data.size)) as JSONObject).getString("p"))
+        val target = https((api(JSONObject().put("a", "u").put("ssl", 2).put("s", size)) as JSONObject).getString("p"))
         val c = Cipher.getInstance("AES/CTR/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(nonce + ByteArray(8)))
-        val encrypted = c.doFinal(data)
-        val conn = URL("$target/0").openConnection() as HttpURLConnection
-        val completion = try {
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 300_000
-            conn.doOutput = true
-            conn.setFixedLengthStreamingMode(encrypted.size)
-            conn.outputStream.use { it.write(encrypted) }
-            conn.inputStream.use { it.readBytes().decodeToString() }.trim()
-        } finally {
-            conn.disconnect()
-        }
+        val mac = MetaMac(key, nonce)
+        val buf = ByteArray(PIECE)
+        var offset = 0L
+        var completion = ""
+        do {
+            // pieces end where the chunks of the MAC end: the first 8 chunks grow to 1 MB, then 1 MB each
+            val end = minOf(size, if (offset < FIRST_PIECE) FIRST_PIECE else offset + PIECE)
+            val len = (end - offset).toInt()
+            if (Crypto.readFully(input, buf, len) < len) throw IOException(t("file_changed"))
+            mac.update(buf, 0, len)
+            c.update(buf, 0, len, buf, 0)
+            completion = sendPiece("$target/$offset", buf, len)
+            offset = end
+        } while (offset < size)
         completion.toIntOrNull()?.let { if (it < 0) throw error(it) }
+        if (completion.isEmpty()) throw MegaException(-3, t("mega_error", -3))
 
-        val mac = metaMac(data, key, nonce)
+        val m = mac.finish()
         val k = ByteArray(32)
-        for (i in 0 until 16) k[i] = (key[i].toInt() xor (nonce + mac)[i].toInt()).toByte()
+        for (i in 0 until 16) k[i] = (key[i].toInt() xor (nonce + m)[i].toInt()).toByte()
         nonce.copyInto(k, 16)
-        mac.copyInto(k, 24)
+        m.copyInto(k, 24)
         val attrs = JSONObject().put("n", name)
-        extra.forEach { (a, b) -> attrs.put(a, b) }
+        extra().forEach { (a, b) -> attrs.put(a, b) }
         val node = JSONObject()
             .put("h", completion).put("t", 0)
             .put("a", b64(encryptAttrs(attrs, key)))
@@ -292,28 +300,155 @@ class Mega(private var session: Session? = null) {
         return res.getJSONArray("f").getJSONObject(0).getString("h")
     }
 
-    fun download(node: Node): ByteArray {
+    /** Sends one piece of an upload, again after a network error; the last piece gets the completion handle */
+    private fun sendPiece(url: String, buf: ByteArray, len: Int): String {
+        var delay = 1_000L
+        var tries = 0
+        while (true) {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 20_000
+                conn.readTimeout = 300_000
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(len)
+                conn.outputStream.use { it.write(buf, 0, len) }
+                val code = conn.responseCode
+                if (code in 400..499) throw MegaException(code, t("mega_error", code))
+                if (code < 400) {
+                    val text = conn.inputStream.use { it.readBytes().decodeToString() }.trim()
+                    val n = text.toIntOrNull()
+                    if (n == null || n >= 0) return text
+                    if (n != -3) throw error(n)
+                }
+                // a server error or "try again": send the piece again
+            } catch (e: MegaException) {
+                throw e
+            } catch (e: IOException) {
+                if (tries + 1 >= RETRIES) throw e
+            } finally {
+                conn.disconnect()
+            }
+            if (++tries >= RETRIES) throw MegaException(-3, t("mega_error", -3))
+            Thread.sleep(delay); delay *= 2
+        }
+    }
+
+    /**
+     * Writes the file of [node] to [out] as it arrives (not closed here), checking its MAC at the end.
+     * After a network error it goes on from where it stopped.
+     */
+    fun download(node: Node, out: OutputStream) {
         val k = node.key ?: throw MegaException(-14, t("mega_error", -14))
         val res = api(JSONObject().put("a", "g").put("g", 1).put("ssl", 2).put("n", node.handle)) as JSONObject
-        val conn = URL(https(res.getString("g"))).openConnection() as HttpURLConnection
-        val encrypted = try {
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 300_000
-            conn.inputStream.use { it.readBytes() }
-        } finally {
-            conn.disconnect()
-        }
+        val url = https(res.getString("g"))
+        val size = res.optLong("s", node.size)
+        val key = fileKey(k)
+        val nonce = k.copyOfRange(16, 24)
         val c = Cipher.getInstance("AES/CTR/NoPadding")
-        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(fileKey(k), "AES"), IvParameterSpec(k.copyOfRange(16, 24) + ByteArray(8)))
-        val data = c.doFinal(encrypted)
-        if (!metaMac(data, fileKey(k), k.copyOfRange(16, 24)).contentEquals(k.copyOfRange(24, 32))) {
+        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(nonce + ByteArray(8)))
+        val mac = MetaMac(key, nonce)
+        val buf = ByteArray(64 * 1024)
+        var received = 0L
+        var tries = 0
+        var delay = 1_000L
+        while (received < size) {
+            val conn = URL(if (received == 0L) url else "$url/$received-${size - 1}").openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = 20_000
+                conn.readTimeout = 120_000
+                val code = conn.responseCode
+                if (code == 509) throw error(-17) // transfer quota
+                if (code in 400..499) throw MegaException(code, t("mega_error", code))
+                if (code >= 500) throw IOException(t("mega_error", code))
+                conn.inputStream.use { input ->
+                    while (received < size) {
+                        val r = input.read(buf, 0, minOf(buf.size.toLong(), size - received).toInt())
+                        if (r < 0) break
+                        val plain = c.update(buf, 0, r) ?: ByteArray(0)
+                        mac.update(plain, 0, plain.size)
+                        out.write(plain)
+                        received += r
+                        tries = 0
+                    }
+                }
+                if (received < size) throw IOException(t("mega_error", -3))
+            } catch (e: MegaException) {
+                throw e
+            } catch (e: IOException) {
+                if (++tries >= RETRIES) throw e
+                Thread.sleep(delay); delay = minOf(delay * 2, 30_000)
+            } finally {
+                conn.disconnect()
+            }
+        }
+        c.doFinal()?.let { if (it.isNotEmpty()) { mac.update(it, 0, it.size); out.write(it) } }
+        if (!mac.finish().contentEquals(k.copyOfRange(24, 32))) {
             throw MegaException(-14, t("mega_mac", node.name))
         }
-        return data
+    }
+
+    /**
+     * The MAC MEGA keeps for a file: a CBC-MAC of every chunk (128 KB, 256 KB … 1 MB, then 1 MB each),
+     * IV the nonce twice, then a CBC-MAC of the chunk MACs; counted as the bytes go by.
+     */
+    class MetaMac(private val key: ByteArray, private val nonce: ByteArray) {
+        private val fileCbc = cbc(ByteArray(16))
+        private var fileMac = ByteArray(16)
+        private var chunkCbc: Cipher? = null
+        private var chunk = 1
+        private var inChunk = 0 // bytes of the current chunk seen
+        private var last = ByteArray(16)
+
+        private fun cbc(iv: ByteArray) = Cipher.getInstance("AES/CBC/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        }
+
+        private fun chunkSize() = minOf(chunk, 8) * 131072
+
+        fun update(data: ByteArray, off: Int, len: Int) {
+            var o = off
+            var l = len
+            while (l > 0) {
+                val cbc = chunkCbc ?: cbc(nonce + nonce).also { chunkCbc = it }
+                val n = minOf(l, chunkSize() - inChunk)
+                cbc.update(data, o, n)?.let { if (it.size >= 16) it.copyInto(last, 0, it.size - 16) }
+                inChunk += n
+                o += n
+                l -= n
+                if (inChunk == chunkSize()) endChunk()
+            }
+        }
+
+        private fun endChunk() {
+            val cbc = chunkCbc ?: return
+            val pad = (16 - inChunk % 16) % 16
+            val tail = cbc.doFinal(ByteArray(pad))
+            if (tail.size >= 16) tail.copyInto(last, 0, tail.size - 16)
+            fileMac = fileCbc.update(last)
+            chunkCbc = null
+            inChunk = 0
+            chunk++
+        }
+
+        /** The 8-byte MAC (an empty file has no chunks) */
+        fun finish(): ByteArray {
+            if (inChunk > 0) endChunk()
+            val out = ByteArray(8)
+            for (j in 0 until 4) {
+                out[j] = (fileMac[j].toInt() xor fileMac[j + 4].toInt()).toByte()
+                out[j + 4] = (fileMac[j + 8].toInt() xor fileMac[j + 12].toInt()).toByte()
+            }
+            return out
+        }
     }
 
     companion object {
         private val random = SecureRandom()
+        private const val PIECE = 8 shl 20
+        /** End of the first 8 MAC chunks (128 KB × 1+2+…+8) */
+        private const val FIRST_PIECE = 36L * 131072
+        private const val RETRIES = 5
 
         private fun https(url: String) = if (url.startsWith("http://")) "https://" + url.removePrefix("http://") else url
 
@@ -346,36 +481,6 @@ class Mega(private var session: Session? = null) {
             val text = c.doFinal(data).decodeToString().trimEnd('\u0000')
             if (!text.startsWith("MEGA{")) return null
             return JSONObject(text.substring(4))
-        }
-
-        /** CBC-MAC of every chunk (128 KB, 256 KB … 1 MB, then 1 MB each), then of the chunk MACs */
-        fun metaMac(data: ByteArray, key: ByteArray, nonce: ByteArray): ByteArray {
-            val ecb = Cipher.getInstance("AES/ECB/NoPadding").apply { init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES")) }
-            val fileMac = ByteArray(16)
-            var pos = 0
-            var chunk = 1
-            fun mix(mac: ByteArray, block: ByteArray, off: Int, len: Int) {
-                for (i in 0 until 16) mac[i] = (mac[i].toInt() xor (if (i < len) block[off + i].toInt() else 0)).toByte()
-                ecb.doFinal(mac, 0, 16, mac, 0)
-            }
-            while (pos < data.size) { // an empty file has no chunks
-                val size = minOf(chunk.coerceAtMost(8) * 131072, data.size - pos)
-                val mac = nonce + nonce
-                var i = 0
-                while (i < size) {
-                    mix(mac, data, pos + i, minOf(16, size - i))
-                    i += 16
-                }
-                mix(fileMac, mac, 0, 16)
-                pos += size
-                chunk++
-            }
-            val out = ByteArray(8)
-            for (j in 0 until 4) {
-                out[j] = (fileMac[j].toInt() xor fileMac[j + 4].toInt()).toByte()
-                out[j + 4] = (fileMac[j + 8].toInt() xor fileMac[j + 12].toInt()).toByte()
-            }
-            return out
         }
 
         private fun readMpis(data: ByteArray, count: Int): List<BigInteger> {
