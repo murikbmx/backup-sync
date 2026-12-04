@@ -9,6 +9,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
+import android.provider.ContactsContract
 import android.os.Build
 import android.os.FileObserver
 import android.os.Handler
@@ -25,6 +27,7 @@ class SyncService : Service() {
     private lateinit var thread: HandlerThread
     private lateinit var handler: Handler
     private val observers = ArrayList<FileObserver>()
+    private var contactsObserver: ContentObserver? = null
 
     private val syncTask = Runnable { sync() }
     private var period = PERIOD_MS
@@ -52,6 +55,7 @@ class SyncService : Service() {
         if (interval == 0) {
             // right after a change, plus a full check every hour (contacts, missed events)
             handler.post { watch() }
+            watchContacts()
         } else {
             period = interval * 60_000L
         }
@@ -68,6 +72,8 @@ class SyncService : Service() {
     }
 
     override fun onDestroy() {
+        contactsObserver?.let { contentResolver.unregisterContentObserver(it) }
+        contactsObserver = null
         observers.forEach { it.stopWatching() }
         observers.clear()
         thread.quitSafely()
@@ -99,6 +105,20 @@ class SyncService : Service() {
             o.startWatching()
             observers += o
         }
+    }
+
+    /** A new or edited contact is uploaded like a changed file (contacts.vcf is written on upload) */
+    private fun watchContacts() {
+        val prefs = Prefs(this)
+        if (!prefs.withContacts) return
+        if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val o = object : ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean) {
+                schedule(DEBOUNCE_MS)
+            }
+        }
+        contentResolver.registerContentObserver(ContactsContract.Contacts.CONTENT_URI, true, o)
+        contactsObserver = o
     }
 
     private fun schedule(delay: Long) {

@@ -10,7 +10,7 @@ Android app (no root, English and Russian UI) that keeps a backup folder in sync
 - **Password** (optional): files are encrypted on the phone with AES-256-GCM (key from PBKDF2) and stored as `*.enc`;
   the salt and a password check live in `.backupsync.json`. Import asks for the password. A lost password can't be recovered.
 - **Auto sync** (optional): a foreground service uploads right after a file appears or changes (15 s later, plus a full
-  check every hour), or every 15 min … 24 h. It starts again after a reboot.
+  check every hour; new or edited contacts too), or every 15 min … 24 h. It starts again after a reboot.
 - Files up to 50 MB.
 
 ## Setup

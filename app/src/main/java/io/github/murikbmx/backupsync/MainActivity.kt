@@ -204,6 +204,7 @@ private fun App() {
     }
 
     val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && prefs.autoSync) SyncService.restart(context)
         if (!granted) {
             withContacts = false
             prefs.withContacts = false
@@ -392,6 +393,7 @@ private fun App() {
                         Switch(checked = withContacts, onCheckedChange = { on ->
                             withContacts = on
                             prefs.withContacts = on
+                            if (autoSync) SyncService.restart(context) // start or stop watching the contacts
                             if (on && ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
                                 contactsPermission.launch(Manifest.permission.READ_CONTACTS)
                             }
