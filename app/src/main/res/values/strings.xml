@@ -74,4 +74,9 @@
         <item quantity="one">%d file</item>
         <item quantity="other">%d files</item>
     </plurals>
+    <string name="all_contacts_exist">All contacts from the backup are already on the phone</string>
+    <plurals name="contacts_skipped">
+        <item quantity="one">%d contact already on the phone is skipped</item>
+        <item quantity="other">%d contacts already on the phone are skipped</item>
+    </plurals>
 </resources>

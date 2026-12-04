@@ -225,17 +225,45 @@ private fun App() {
         }
     }
 
+    // contacts already on the phone are skipped, the rest goes to the import of the Contacts app
     fun restoreContacts() {
         val file = File(Sync.dir, Contacts.FILE_NAME)
         if (!file.isFile) {
             scope.launch { snackbar.showSnackbar(str(R.string.no_vcf, Contacts.FILE_NAME)) }
             return
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/x-vcard")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        runCatching { context.startActivity(intent) }
-            .onFailure { scope.launch { snackbar.showSnackbar(str(R.string.no_contacts_app)) } }
+        if (working) return
+        working = true
+        scope.launch {
+            val result = try {
+                withContext<Pair<File?, Int>>(Dispatchers.IO) {
+                    val vcards = file.readText()
+                    val canRead = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+                    val filtered = if (canRead) DuplicateFilter.filter(context.contentResolver, vcards) else null
+                    if (filtered != null && filtered.imported == 0) return@withContext null to filtered.skipped
+                    val out = File(context.cacheDir, "restore.vcf")
+                    out.writeText(filtered?.vcards ?: vcards)
+                    out to (filtered?.skipped ?: 0)
+                }
+            } catch (e: Exception) {
+                working = false
+                snackbar.showSnackbar(errorText(e))
+                return@launch
+            }
+            working = false
+            val (out, skipped) = result
+            if (out == null) {
+                snackbar.showSnackbar(str(R.string.all_contacts_exist))
+                return@launch
+            }
+            if (skipped > 0) SyncLog.add(plural(R.plurals.contacts_skipped, skipped))
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", out)
+            val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/x-vcard")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching { context.startActivity(intent) }
+                .onFailure { snackbar.showSnackbar(str(R.string.no_contacts_app)) }
+            if (skipped > 0) snackbar.showSnackbar(plural(R.plurals.contacts_skipped, skipped))
+        }
     }
 
     if (askPassword) {

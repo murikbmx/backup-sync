@@ -75,4 +75,11 @@
         <item quantity="many">%d файлов</item>
         <item quantity="other">%d файла</item>
     </plurals>
+    <string name="all_contacts_exist">Все контакты из бэкапа уже есть на телефоне</string>
+    <plurals name="contacts_skipped">
+        <item quantity="one">Пропущен %d контакт: уже есть на телефоне</item>
+        <item quantity="few">Пропущено %d контакта: уже есть на телефоне</item>
+        <item quantity="many">Пропущено %d контактов: уже есть на телефоне</item>
+        <item quantity="other">Пропущено %d контакта: уже есть на телефоне</item>
+    </plurals>
 </resources>
