@@ -160,13 +160,93 @@ class CoreTest {
             val windows = SyncEngine(windowsRoot, "Windows", tempDir()) {}
             windows.prepare()
             windows.refresh(storage, password)
-            val ph = File(windowsRoot, "Linux/sub/big.bin.cloud")
+            val ph = File(windowsRoot, "sub/big.bin.cloud")
             assertTrue(windows.isPlaceholder(ph), "placeholder")
-            assertEquals(big.size.toLong(), windows.info(storage, "Linux/sub/big.bin")!!.size)
-            val got = windows.fetch(storage, password, "Linux/sub/big.bin")
+            assertTrue(File(windowsRoot, "a.txt.cloud").isFile, "top level too")
+            assertEquals(big.size.toLong(), windows.info(storage, "sub/big.bin")!!.size)
+            val got = windows.fetch(storage, password, "sub/big.bin")
             assertContentEquals(big, got.readBytes())
             assertTrue(!ph.exists())
+            assertEquals(0, windows.upload(storage, password, "test"), "a fetched file does not go back up")
         }
+    }
+
+    @Test
+    fun editedAnywhereGoesEverywhere() {
+        for (password in listOf("", "secret")) {
+            val storage = MemoryStorage()
+            val linux = SyncEngine(tempDir(), "Linux", tempDir()) {}
+            val windowsRoot = tempDir()
+            val windows = SyncEngine(windowsRoot, "Windows", tempDir()) {}
+            File(linux.dir.apply { mkdirs() }, "notes.txt").writeText("v1")
+            linux.upload(storage, password, "test")
+            windows.refresh(storage, password)
+            val there = windows.fetch(storage, password, "notes.txt")
+            // edited on Windows: goes up, and Linux gets it
+            there.writeText("v2 from windows")
+            assertEquals(1, windows.upload(storage, password, "test"))
+            linux.refresh(storage, password)
+            assertEquals("v2 from windows", File(linux.dir, "notes.txt").readText())
+            assertEquals(0, linux.upload(storage, password, "test"), "not sent back")
+            // a new file made on Windows in its own folder reaches Linux as a placeholder
+            File(windowsRoot, "Photos").mkdirs()
+            File(windowsRoot, "Photos/p.jpg").writeText("jpg")
+            windows.upload(storage, password, "test")
+            linux.refresh(storage, password)
+            assertTrue(File(linux.dir, "Photos/p.jpg.cloud").isFile)
+            // a file not edited here is not put back over a newer one
+            File(linux.dir, "notes.txt").writeText("v3 from linux")
+            linux.upload(storage, password, "test")
+            assertEquals(0, windows.upload(storage, password, "test"), "older one stays here until the refresh")
+            windows.refresh(storage, password)
+            assertEquals("v3 from linux", there.readText())
+        }
+    }
+
+    @Test
+    fun editedOnBothSidesKeepsBoth() {
+        for (password in listOf("", "secret")) {
+            val storage = MemoryStorage()
+            val linux = SyncEngine(tempDir(), "Linux", tempDir()) {}
+            val windowsRoot = tempDir()
+            val windows = SyncEngine(windowsRoot, "Windows", tempDir()) {}
+            File(linux.dir.apply { mkdirs() }, "notes.txt").writeText("v1")
+            linux.upload(storage, password, "test")
+            windows.refresh(storage, password)
+            val there = windows.fetch(storage, password, "notes.txt")
+            File(linux.dir, "notes.txt").writeText("linux edit")
+            linux.upload(storage, password, "test")
+            there.writeText("windows edit")
+            // Windows uploads before it saw the Linux edit: its version goes up beside, nothing is overwritten
+            assertEquals(1, windows.upload(storage, password, "test"))
+            val copies = windowsRoot.listFiles()!!.filter { it.name.startsWith("notes (") }
+            assertEquals(1, copies.size)
+            assertEquals("windows edit", copies[0].readText())
+            linux.refresh(storage, password)
+            assertEquals("linux edit", File(linux.dir, "notes.txt").readText())
+            windows.refresh(storage, password)
+            assertEquals("linux edit", there.readText())
+        }
+    }
+
+    @Test
+    fun oldSystemFoldersArePlainFolders() {
+        val storage = MemoryStorage()
+        storage.files["Android/contacts.vcf"] = "vcf".toByteArray()
+        storage.files["Linux/Docs/a.txt"] = "a".toByteArray()
+        val root = tempDir()
+        File(root, "Windows").mkdirs() // left empty by an older version
+        File(root, "Linux/Docs").mkdirs()
+        File(root, "Linux/Docs/a.txt").writeText("a") // the same file as in the storage
+        val pc = SyncEngine(root, "Linux", tempDir()) {}
+        pc.refresh(storage, "")
+        assertTrue(!File(root, "Windows").exists(), "empty old folder removed")
+        assertTrue(File(root, "Android/contacts.vcf.cloud").isFile)
+        assertEquals(0, pc.upload(storage, "", "test"), "same file is not sent again")
+        pc.move(storage, "Android", "Phone", "test")
+        assertTrue("Phone/contacts.vcf" in storage.files && storage.files.keys.none { it.startsWith("Android/") })
+        pc.createFolder(storage, "Top", "test")
+        assertTrue("Top" in pc.index(storage).folders)
     }
 
     @Test
@@ -180,24 +260,25 @@ class CoreTest {
         File(linux.dir, "Docs/a.txt").writeText("a")
         File(linux.dir, "Docs/b.txt").writeText("b")
         assertEquals(3, linux.upload(storage, "", "test"))
-        assertTrue("Linux/Empty/Inner/${SyncEngine.KEEP}" in storage.files)
+        assertTrue("Empty/Inner/${SyncEngine.KEEP}" in storage.files)
 
         val windowsRoot = tempDir()
         val windows = SyncEngine(windowsRoot, "Windows", tempDir()) {}
         windows.prepare()
         windows.refresh(storage, "")
-        assertTrue(File(windowsRoot, "Linux/Empty/Inner").isDirectory, "empty folder shown")
-        assertTrue(File(windowsRoot, "Linux/Docs/a.txt.cloud").isFile)
-        assertEquals(2, windows.folderInfo(storage, "Linux/Docs").files)
-        assertEquals(2, windows.fetchFolder(storage, "", "Linux/Docs"))
-        assertEquals("b", File(windowsRoot, "Linux/Docs/b.txt").readText())
-        assertEquals(2 to 0, windows.freeUpFolder(storage, "Linux/Docs"))
-        assertTrue(File(windowsRoot, "Linux/Docs/b.txt.cloud").isFile)
+        assertTrue(File(windowsRoot, "Empty/Inner").isDirectory, "empty folder shown")
+        assertTrue(File(windowsRoot, "Docs/a.txt.cloud").isFile)
+        assertEquals(0, windows.upload(storage, "", "test"), "placeholders and known folders do not go up")
+        assertEquals(2, windows.folderInfo(storage, "Docs").files)
+        assertEquals(2, windows.fetchFolder(storage, "", "Docs"))
+        assertEquals("b", File(windowsRoot, "Docs/b.txt").readText())
+        assertEquals(2 to 0, windows.freeUpFolder(storage, "Docs"))
+        assertTrue(File(windowsRoot, "Docs/b.txt.cloud").isFile)
 
         // deleted from the Windows side: gone from the storage, and from Linux at its next check
-        windows.deleteFolder(storage, "Linux/Docs", "test")
-        assertTrue(storage.files.keys.none { it.startsWith("Linux/Docs/") })
-        assertTrue(!File(windowsRoot, "Linux/Docs").exists())
+        windows.deleteFolder(storage, "Docs", "test")
+        assertTrue(storage.files.keys.none { it.startsWith("Docs/") })
+        assertTrue(!File(windowsRoot, "Docs").exists())
         linux.refresh(storage, "")
         assertTrue(!File(linux.dir, "Docs").exists(), "deleted on the other device")
         assertEquals(0, linux.upload(storage, "", "test"), "does not come back")
@@ -213,13 +294,13 @@ class CoreTest {
         File(linux.dir, "b.txt").writeText("b")
         linux.upload(storage, "secret", "test")
         // a.txt deleted elsewhere but edited here meanwhile: it goes up again
-        storage.files.remove("Linux/a.txt.enc")
+        storage.files.remove("a.txt.enc")
         File(linux.dir, "a.txt").writeText("a, edited")
         File(linux.dir, "a.txt").setLastModified(System.currentTimeMillis() + 5000)
         assertEquals(1, linux.upload(storage, "secret", "test"))
         assertTrue(File(linux.dir, "a.txt").isFile)
         // the whole backup gone (only the key file left): nothing is deleted here
-        storage.files.keys.removeAll { it.startsWith("Linux/") }
+        storage.files.keys.removeAll { it != Crypto.META_FILE }
         linux.refresh(storage, "secret")
         assertTrue(File(linux.dir, "a.txt").isFile && File(linux.dir, "b.txt").isFile)
     }
@@ -233,16 +314,16 @@ class CoreTest {
             File(linux.dir, "Docs").mkdirs()
             File(linux.dir, "Docs/a.txt").writeText("a")
             linux.upload(storage, password, "test")
-            linux.move(storage, "Linux/Docs", "Linux/Papers", "test")
+            linux.move(storage, "Docs", "Papers", "test")
             assertTrue(File(linux.dir, "Papers/a.txt").isFile && !File(linux.dir, "Docs").exists())
             assertEquals(0, linux.upload(storage, password, "test"), "nothing to send again")
             linux.refresh(storage, password)
             assertTrue(File(linux.dir, "Papers/a.txt").isFile, "not taken for deleted")
-            linux.move(storage, "Linux/Papers/a.txt", "Linux/Papers/b.txt", "test")
-            assertTrue("Linux/Papers/b.txt" in linux.index(storage).files)
-            linux.createFolder(storage, "Windows/New", "test")
-            assertTrue("Windows/New" in linux.index(storage).folders)
-            assertFailsWith<java.io.IOException> { linux.createFolder(storage, "Windows/New", "test") }
+            linux.move(storage, "Papers/a.txt", "Papers/b.txt", "test")
+            assertTrue("Papers/b.txt" in linux.index(storage).files)
+            linux.createFolder(storage, "Work/New", "test")
+            assertTrue("Work/New" in linux.index(storage).folders)
+            assertFailsWith<java.io.IOException> { linux.createFolder(storage, "Work/New", "test") }
         }
     }
 
@@ -257,7 +338,7 @@ class CoreTest {
         val windows = SyncEngine(winRoot, "Windows", tempDir()) {}
         windows.prepare()
         windows.refresh(storage, "")
-        val copy = windows.fetch(storage, "", "Linux/notes.txt")
+        val copy = windows.fetch(storage, "", "notes.txt")
         copy.writeText("edited on windows")
         copy.setLastModified(System.currentTimeMillis() + 5000)
         windows.refresh(storage, "")
@@ -267,7 +348,7 @@ class CoreTest {
         linux.upload(storage, "", "test")
         windows.refresh(storage, "")
         assertEquals("v2", copy.readText())
-        val kept = File(winRoot, "Linux").listFiles()!!.filter { it.name.startsWith("notes (") }
+        val kept = winRoot.listFiles()!!.filter { it.name.startsWith("notes (") }
         assertEquals(1, kept.size)
         assertEquals("edited on windows", kept[0].readText())
     }

@@ -80,7 +80,7 @@
         <item quantity="one">%d contact already on the phone is skipped</item>
         <item quantity="other">%d contacts already on the phone are skipped</item>
     </plurals>
-    <string name="folders_hint">Whatever you put into %1$s goes to the cloud right away. What is only in the cloud (files of your other systems, or ones deleted here) lies in the subfolders as empty placeholders (.cloud) that take no space: tap one to download, share, delete it or see its info.</string>
+    <string name="folders_hint">Whatever you put into %1$s, in any folder, goes to the cloud right away, and the same folder is on your other devices. The cloud button shows everything that is there.</string>
     <string name="storage">Storage</string>
     <string name="storage_github">GitHub</string>
     <string name="storage_mega">MEGA</string>
@@ -108,11 +108,11 @@
     <string name="downloading">Downloading…</string>
     <string name="cloud_gone">%s is no longer in the cloud</string>
     <string name="cloud_delete_title">Delete %s?</string>
-    <string name="cloud_delete_text">It is deleted from the cloud and from this device: the backup of %s will not have it any more.</string>
+    <string name="cloud_delete_text">It is deleted from the cloud, from this device and from your other devices.</string>
     <string name="cloud_delete">Delete from the cloud</string>
     <string name="cloud_deleted">Deleted from the cloud: %s</string>
     <string name="close">Close</string>
-    <string name="folder_state">From %1$s · files: %2$d · %3$s · on this device: %4$d</string>
+    <string name="folder_state">Files: %2$d · %3$s · on this device: %4$d</string>
     <string name="folder_open">Open the folder</string>
     <string name="folder_download">Download everything</string>
     <string name="folder_delete">Delete the folder from the cloud</string>
@@ -154,8 +154,8 @@
     <string name="update_no_file">The release has no file for this system</string>
     <string name="update_started">Installing version %s: the app starts again by itself</string>
     <string name="update_allow">Allow Backup Sync to install apps, then tap Update again</string>
-    <string name="cloud_state_local">From %1$s · %2$s · downloaded</string>
-    <string name="cloud_state_cloud">From %1$s · %2$s · in the cloud, takes no space</string>
+    <string name="cloud_state_local">%2$s · on this device</string>
+    <string name="cloud_state_cloud">%2$s · in the cloud, takes no space</string>
     <string name="cloud_info_path">Path: %s</string>
     <string name="cloud_info_storage">Storage: %s</string>
     <string name="cloud_info_size">Size: %s</string>

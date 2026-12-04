@@ -162,7 +162,7 @@ object AppState {
         busy.value = s(if (auto) "auto_sync" else "uploading")
         try {
             if (engine().nothingToUpload()) {
-                if (!auto) add(s("folder_empty", File(folder.value, platform).path))
+                if (!auto) add(s("folder_empty", folder.value.path))
                 return 0
             }
             val n = engine().upload(storage(), Config.password, "Backup from $host, ${now()}")
@@ -420,7 +420,7 @@ fun main(args: Array<String>) {
     SystemIntegration.restartAfterUpdate { windowShown }
     AppState.watchUpdates(CoroutineScope(SupervisorJob() + Dispatchers.IO))
     Thread {
-        runCatching { SystemIntegration.registerCloudFiles(Config.folder, SyncEngine.PLATFORMS) }
+        runCatching { SystemIntegration.registerCloudFiles(Config.folder, listOf("")) }
     }.start()
     if (SystemIntegration.isWindows) {
         Thread {
@@ -541,7 +541,7 @@ private fun App() {
             Config.folder = chooser.selectedFile
             AutoSync.restart()
             scope.launch(Dispatchers.IO) {
-                runCatching { SystemIntegration.registerCloudFiles(chooser.selectedFile, SyncEngine.PLATFORMS) }
+                runCatching { SystemIntegration.registerCloudFiles(chooser.selectedFile, listOf("")) }
             }
             if (explorer) {
                 scope.launch(Dispatchers.IO) { SystemIntegration.addToExplorer(chooser.selectedFile)?.let { AppState.add(it) } }
@@ -618,7 +618,7 @@ private fun App() {
                         Icon(Icons.Outlined.Folder, null, tint = on)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(File(folder, AppState.platform).path, style = MaterialTheme.typography.titleMedium, color = on, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(folder.path, style = MaterialTheme.typography.titleMedium, color = on, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(s("folder_stats", Strings.plural("files", fileCount), sizeText(folderSize)), style = MaterialTheme.typography.bodyMedium, color = on)
                         }
                         if (password.isNotEmpty()) Icon(Icons.Outlined.Lock, s("encryption"), tint = on)
@@ -628,7 +628,7 @@ private fun App() {
                         Text(s("last_sync", lastSync), style = MaterialTheme.typography.bodySmall, color = on)
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text(s("folders_hint_desktop", AppState.platform), style = MaterialTheme.typography.bodySmall, color = on)
+                    Text(s("folders_hint_desktop", folder.path), style = MaterialTheme.typography.bodySmall, color = on)
                     Text(s(if (hasTray) "tray_hint" else "no_tray_hint"), style = MaterialTheme.typography.bodySmall, color = on)
                     Row {
                         TextButton(onClick = { openFolder(folder) }) { Text(s("open_folder")) }

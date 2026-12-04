@@ -83,7 +83,7 @@
         <item quantity="many">Пропущено %d контактов: уже есть на телефоне</item>
         <item quantity="other">Пропущено %d контакта: уже есть на телефоне</item>
     </plurals>
-    <string name="folders_hint">Всё, что кладёте в %1$s, сразу уходит в облако. То, что есть только в облаке (файлы других систем или удалённые здесь), лежит в подпапках пустышками (.cloud) и места не занимает: тапните, чтобы скачать, поделиться, удалить или посмотреть информацию.</string>
+    <string name="folders_hint">Всё, что кладёте в %1$s (в любую папку), сразу уходит в облако, и та же папка есть на других ваших устройствах. Кнопка «Облако» показывает всё, что там лежит.</string>
     <string name="storage">Хранилище</string>
     <string name="storage_github">GitHub</string>
     <string name="storage_mega">MEGA</string>
@@ -111,11 +111,11 @@
     <string name="downloading">Скачивание…</string>
     <string name="cloud_gone">%s больше нет в облаке</string>
     <string name="cloud_delete_title">Удалить %s?</string>
-    <string name="cloud_delete_text">Файл удалится из облака и с этого устройства: в бэкапе %s его больше не будет.</string>
+    <string name="cloud_delete_text">Файл удалится из облака, с этого устройства и с других ваших устройств.</string>
     <string name="cloud_delete">Удалить из облака</string>
     <string name="cloud_deleted">Удалён из облака: %s</string>
     <string name="close">Закрыть</string>
-    <string name="folder_state">С %1$s · файлов: %2$d · %3$s · на устройстве: %4$d</string>
+    <string name="folder_state">Файлов: %2$d · %3$s · на устройстве: %4$d</string>
     <string name="folder_open">Открыть папку</string>
     <string name="folder_download">Скачать всё</string>
     <string name="folder_delete">Удалить папку из облака</string>
@@ -157,8 +157,8 @@
     <string name="update_no_file">В релизе нет файла для этой системы</string>
     <string name="update_started">Ставится версия %s: программа сама запустится снова</string>
     <string name="update_allow">Разреши Backup Sync устанавливать приложения и нажми «Обновить» ещё раз</string>
-    <string name="cloud_state_local">С %1$s · %2$s · скачан</string>
-    <string name="cloud_state_cloud">С %1$s · %2$s · в облаке, место не занимает</string>
+    <string name="cloud_state_local">%2$s · на устройстве</string>
+    <string name="cloud_state_cloud">%2$s · в облаке, место не занимает</string>
     <string name="cloud_info_path">Путь: %s</string>
     <string name="cloud_info_storage">Хранилище: %s</string>
     <string name="cloud_info_size">Размер: %s</string>

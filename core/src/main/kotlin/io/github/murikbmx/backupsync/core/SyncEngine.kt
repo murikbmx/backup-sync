@@ -6,12 +6,16 @@ import java.io.IOException
 import java.io.InputStream
 
 /**
- * Syncs a folder with the backup storage (a GitHub repo or a MEGA folder). Both have one subfolder per system
- * (Android, Windows, Linux): a device uploads only the subfolder of its own [platform] and downloads the chosen ones.
- * Uploads add or replace files (files deleted locally stay in the backup), downloads fetch what is missing
- * or different (other local files stay). With a password, files are stored encrypted as "<path>.enc", see [Crypto].
+ * Syncs a folder with the backup storage (a GitHub repo or a MEGA folder): one folder, the same on every device,
+ * with the folders the user makes in it. Every device uploads what is new or edited on it and gets what changed
+ * elsewhere; a file edited on two devices at once is kept twice, never lost. Files deleted locally stay in the
+ * storage (deleting from the storage is done on purpose, from the app). With a password, files are stored
+ * encrypted as "<path>.enc", see [Crypto].
  *
- * @param root the local backup folder, holding the Android, Windows and Linux subfolders
+ * The first versions had a subfolder per system (Android, Windows, Linux): those are now plain folders in it.
+ *
+ * @param root the local backup folder
+ * @param platform the system of this device, for messages only
  * @param stateDir where the sync state is kept (hashes of what was last synced)
  */
 class SyncEngine(
@@ -66,41 +70,45 @@ class SyncEngine(
         }
     }
 
-    /** The subfolder this device uploads */
-    val dir: File get() = File(root, platform)
+    /** The folder this device syncs: all of it */
+    val dir: File get() = root
 
-    /** Creates the three subfolders; files of the first versions, kept in the root, move into the own one */
+    /**
+     * Makes the folder. Subfolders of the systems that the first versions made and that stayed empty are removed
+     * (they would show up everywhere as empty folders).
+     */
     fun prepare() {
-        for (p in PLATFORMS) File(root, p).mkdirs()
-        root.listFiles()?.filter { it.isFile && !it.name.startsWith(".") && !it.name.endsWith(".part") }?.forEach { f ->
-            val target = File(dir, f.name)
-            if (!target.exists()) f.renameTo(target)
+        root.mkdirs()
+        for (p in PLATFORMS) {
+            val d = File(root, p)
+            if (d.isDirectory && d.list()?.isEmpty() == true) d.delete()
         }
     }
 
-    /** Files of the own subfolder, by their path in the backup ("Android/contacts.vcf") */
+    /** Files of the folder kept here (placeholders and unfinished downloads are not), by their path ("Docs/a.txt") */
     fun localFiles(): Map<String, File> {
-        val d = dir
-        if (!d.isDirectory) return emptyMap()
-        return d.walkTopDown()
+        if (!root.isDirectory) return emptyMap()
+        return root.walkTopDown()
+            .onEnter { it == root || !(it.parentFile == root && it.name.startsWith(".")) } // ".state" and the like
             .filter { it.isFile && !it.name.endsWith(".part") && it.name != KEEP && !isPlaceholder(it) }
-            .associateBy { "$platform/" + it.relativeTo(d).invariantSeparatorsPath }
+            .filter { !(it.parentFile == root && it.name.startsWith(".")) }
+            .associateBy { it.relativeTo(root).invariantSeparatorsPath }
     }
 
     /**
-     * Empty folders of the own subfolder, by the path of their marker in the backup ("Linux/New/.backupsync-folder"):
+     * Empty folders, by the path of their marker in the backup ("New/.backupsync-folder"):
      * storages keep files, not folders, so an empty folder goes up as a tiny marker file.
      */
     fun emptyFolders(): Set<String> {
-        val d = dir
-        if (!d.isDirectory) return emptySet()
-        return d.walkTopDown()
-            .filter { it != d && it.isDirectory && it.listFiles()?.all { f -> f.name == KEEP } == true }
-            .map { "$platform/" + it.relativeTo(d).invariantSeparatorsPath + "/" + KEEP }
+        if (!root.isDirectory) return emptySet()
+        return root.walkTopDown()
+            .onEnter { it == root || !(it.parentFile == root && it.name.startsWith(".")) }
+            .filter { it != root && it.isDirectory && it.listFiles()?.all { f -> f.name == KEEP } == true }
+            .map { it.relativeTo(root).invariantSeparatorsPath + "/" + KEEP }
             .toSet()
     }
 
-    /** True if the own subfolder has neither files nor empty folders */
+    /** True if the folder has neither files nor empty folders */
     fun nothingToUpload(): Boolean = localFiles().isEmpty() && emptyFolders().isEmpty()
 
     /**
@@ -126,14 +134,18 @@ class SyncEngine(
         }
     }
 
-    /** Returns the number of files uploaded; 0 if everything is up to date or the folder is empty */
+    /**
+     * Sends what is new or edited here. A file not edited here since the last sync is not sent, even if the
+     * storage has another version (that one is newer: [refresh] brings it). A file edited here and in the storage
+     * since the last sync goes up as "<name> (edited here <date>)" beside it, so both stay.
+     * Returns the number of files uploaded; 0 if everything is up to date or the folder is empty.
+     */
     fun upload(storage: Storage, password: String, message: String): Int = synchronized(LOCK) {
         prepare()
         if (nothingToUpload()) return 0
         val remote = storage.list()
         val state = State(stateDir, storage.stateName)
         if (dropDeletedThere(remote, state) > 0) state.save()
-        val local = localFiles()
         val batch = storage.begin()
         var n = 0
         // empty folders: a marker each, never encrypted (it holds nothing)
@@ -143,71 +155,76 @@ class SyncEngine(
             state.put(marker, EMPTY_SHA, batch.put(marker, ByteArray(0)), marker)
             n++
         }
-
-        if (password.isEmpty()) {
-            for ((path, file) in local) {
-                val plain = sha(file)
-                if (remote[path]?.sha == plain) {
-                    if (state.stored(path) != path) state.put(path, plain, plain, path)
-                    continue
-                }
-                if (tooBig(storage, path, file.length())) continue
-                log("↑ $path")
-                val size = file.length()
-                state.put(path, plain, batch.put(path, size, counted(exactly(file, size), "↑ $path", size)), path)
-                n++
+        val key = if (password.isEmpty()) null else {
+            val meta = remote[Crypto.META_FILE]
+            if (meta != null) {
+                // the password must be the one the backup was encrypted with
+                Crypto.key(password, storage.readBytes(meta).decodeToString())
+            } else {
+                Crypto.newKey(password).also { batch.put(Crypto.META_FILE, it.meta.toString(2).toByteArray()) }
             }
-            legacy(remote, local.keys).forEach(batch::delete)
-            batch.commit(message)
-            state.save()
-            return n
         }
-
-        val meta = remote[Crypto.META_FILE]
-        val key = if (meta != null) {
-            // the password must be the one the backup was encrypted with
-            Crypto.key(password, storage.readBytes(meta).decodeToString())
-        } else {
-            Crypto.newKey(password).also { batch.put(Crypto.META_FILE, it.meta.toString(2).toByteArray()) }
-        }
-        for ((path, file) in local) {
+        for ((p, f) in localFiles()) {
+            var path = p
+            var file = f
             val plain = sha(file)
-            val remotePath = path + Crypto.SUFFIX
-            val stored = remote[remotePath]?.sha
-            if (state.plain(path) == plain && stored != null && stored == state.remote(path)) {
-                if (state.stored(path) != remotePath) state.put(path, plain, stored, remotePath)
+            val storedPath = if (key != null) path + Crypto.SUFFIX else path
+            val stored = remote[storedPath]?.sha
+            val knownPlain = state.plain(path)
+            val knownRemote = state.remote(path)
+            // already there
+            if (key == null && stored == plain || key != null && stored != null && knownPlain == plain && knownRemote == stored) {
+                if (state.stored(path) != storedPath) state.put(path, plain, stored!!, storedPath)
                 continue
             }
+            // not edited here: the storage has a newer version, not ours to replace
+            if (stored != null && knownPlain == plain) continue
+            // edited here and there (or here, with no record of the last sync): both stay
+            if (stored != null && knownRemote != stored) {
+                val copy = editedCopy(file) ?: continue
+                path = copy.relativeTo(root).invariantSeparatorsPath
+                file = copy
+                log(t("kept_edited", p, copy.name))
+            }
             val size = file.length()
-            if (tooBig(storage, path, Crypto.encryptedSize(size))) continue
-            log("↑ $path 🔒")
-            val storedSha = batch.put(remotePath, Crypto.encryptedSize(size), Crypto.Encrypting(counted(exactly(file, size), "↑ $path", size), size, key.spec))
-            state.put(path, plain, storedSha, remotePath)
+            val target = if (key != null) path + Crypto.SUFFIX else path
+            if (tooBig(storage, path, if (key != null) Crypto.encryptedSize(size) else size)) continue
+            log("↑ $path" + if (key != null) " 🔒" else "")
+            val data = counted(exactly(file, size), "↑ $path", size)
+            val storedSha = batch.put(target, if (key != null) Crypto.encryptedSize(size) else size,
+                if (key != null) Crypto.Encrypting(data, size, key.spec) else data)
+            state.put(path, sha(file), storedSha, target)
             n++
         }
-        legacy(remote, local.keys.map { it + Crypto.SUFFIX }.toSet()).forEach(batch::delete)
         batch.commit(message)
         state.save()
         return n
     }
 
     /**
-     * Files that the first versions kept in the root of the repo, once the own subfolder holds them
-     * (after the move done by [prepare])
+     * Moves [file] aside as "<name> (edited here <date>).<ext>" in its folder and returns the new file,
+     * or null if it cannot be moved
      */
-    private fun legacy(remote: Map<String, Storage.Remote>, uploaded: Set<String>): List<String> =
-        remote.keys
-            .filter { p -> '/' !in p && p != "README.md" && p != Crypto.META_FILE }
-            .filter { p -> "$platform/$p" in uploaded || "$platform/$p" in remote }
+    private fun editedCopy(file: File): File? {
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH-mm", java.util.Locale.ROOT).format(java.util.Date(file.lastModified()))
+        val dot = file.name.lastIndexOf('.')
+        val base = if (dot > 0) file.name.substring(0, dot) else file.name
+        val ext = if (dot > 0) file.name.substring(dot) else ""
+        var copy = File(file.parentFile, "$base (${t("edited_here")} $stamp)$ext")
+        var i = 2
+        while (copy.exists()) copy = File(file.parentFile, "$base (${t("edited_here")} $stamp, $i)$ext").also { i++ }
+        return if (file.renameTo(copy)) copy else null
+    }
 
     /** True if the backup holds encrypted files: downloading needs the password */
     fun isEncrypted(storage: Storage): Boolean = storage.list().containsKey(Crypto.META_FILE)
 
     /**
-     * Returns the number of files downloaded. [password] is needed only for an encrypted backup.
-     * [platforms]: the subfolders to download (all by default).
+     * Downloads every file of the storage that is missing here or different. Returns the number downloaded.
+     * [password] is needed only for an encrypted backup. [platforms] is no longer used (one folder for all).
      */
-    fun download(storage: Storage, password: String?, platforms: Set<String> = PLATFORMS.toSet()): Int = synchronized(LOCK) {
+    @Suppress("UNUSED_PARAMETER")
+    fun download(storage: Storage, password: String?, platforms: Set<String> = emptySet()): Int = synchronized(LOCK) {
         prepare()
         val remote = storage.list()
         val key = remote[Crypto.META_FILE]?.let { meta ->
@@ -217,23 +234,17 @@ class SyncEngine(
         val state = State(stateDir, storage.stateName)
         val rootPath = root.canonicalPath + File.separator
         var n = 0
-        for ((remotePath, stored) in remote) {
-            if (remotePath == "README.md" || remotePath == Crypto.META_FILE) continue
-            val encrypted = remotePath.endsWith(Crypto.SUFFIX) && key != null
-            val path = if (encrypted) remotePath.removeSuffix(Crypto.SUFFIX) else remotePath
-            // files the first versions kept in the root go to the own subfolder
-            val sub = if ('/' in path) path.substringBefore('/') else platform
-            if (sub in PLATFORMS && sub !in platforms) continue
-            val file = if ('/' in path) File(root, path) else File(dir, path)
-            if (!file.canonicalPath.startsWith(rootPath)) continue
+        for ((path, cf) in cloudFiles(remote)) {
+            if (cf.encrypted && key == null) continue
+            val file = File(root, path)
+            if (!file.canonicalPath.startsWith(rootPath) || badName(path) != null) continue
             if (file.isFile) {
                 val local = sha(file)
-                if (!encrypted && local == stored.sha) continue
-                if (encrypted && state.remote(path) == stored.sha && state.plain(path) == local) continue
+                if (!cf.encrypted && local == cf.remote.sha) continue
+                if (cf.encrypted && state.remote(path) == cf.remote.sha && state.plain(path) == local) continue
             }
-            log("↓ $path" + if (encrypted) " 🔓" else "")
-            receive(storage, stored, if (encrypted) key else null, file)
-            state.put(path, sha(file), stored.sha, remotePath)
+            fetch(storage, cf, key, file, state)
+            placeholderOf(path).delete()
             n++
         }
         state.save()
@@ -242,13 +253,11 @@ class SyncEngine(
 
     // -------------------- placeholders: files that are only in the storage --------------------
 
-    /**
-     * A file in the storage; [path] is the plain one ("Windows/Documents/a.txt"). Files of every subfolder:
-     * those of the own one that are not on the device (a new device, a file deleted here) are shown too.
-     */
+    /** A file in the storage; [path] is the plain one ("Documents/a.txt") */
     class CloudFile(val path: String, val stored: String, internal val remote: Storage.Remote, val encrypted: Boolean) {
         val name: String get() = path.substringAfterLast('/')
-        val platform: String get() = path.substringBefore('/')
+        /** The first folder of the path ("Documents"), "" for a file at the top */
+        val platform: String get() = if ('/' in path) path.substringBefore('/') else ""
         /** plain size, -1 if unknown */
         val size: Long get() = if (remote.size < 0) -1 else if (encrypted) Crypto.plainSize(remote.size) else remote.size
     }
@@ -257,7 +266,7 @@ class SyncEngine(
         val encryptedBackup = remote.containsKey(Crypto.META_FILE)
         val out = HashMap<String, CloudFile>()
         for ((stored, r) in remote) {
-            if ('/' !in stored || stored.substringBefore('/') !in PLATFORMS) continue
+            if (stored == Crypto.META_FILE || stored == "README.md" || stored.startsWith(".")) continue
             val encrypted = encryptedBackup && stored.endsWith(Crypto.SUFFIX)
             val path = if (encrypted) stored.removeSuffix(Crypto.SUFFIX) else stored
             if (path.endsWith(".part") || path.endsWith(PLACEHOLDER) || path.endsWith("/$KEEP")) continue
@@ -274,7 +283,7 @@ class SyncEngine(
         val f = file.canonicalFile.toPath()
         if (!f.startsWith(rootPath)) return null
         val rel = rootPath.relativize(f).toString().replace(File.separatorChar, '/').removeSuffix(PLACEHOLDER)
-        if ('/' !in rel || rel.substringBefore('/') !in PLATFORMS) return null
+        if (rel.isEmpty() || rel.startsWith(".")) return null
         return rel
     }
 
@@ -299,14 +308,14 @@ class SyncEngine(
     }
 
     /**
-     * Shows what is only in the storage: a small "<name>.cloud" for every such file, of the other systems
-     * and of the own subfolder; removes placeholders of files gone from the storage; updates downloaded files
-     * of the other systems that changed there (the own ones are uploaded from here instead).
+     * Shows what is only in the storage: a small "<name>.cloud" for every such file (unless [placeholders] is off);
+     * removes placeholders of files gone from the storage; updates the files here that changed there (one edited
+     * here too is kept beside the new version first).
      * A file that fails (a name this system does not allow, a download error) is skipped, not the rest.
      * Returns the number of files that changed on the device.
      */
     fun refresh(storage: Storage, password: String): Int = synchronized(LOCK) {
-        dir.mkdirs()
+        prepare()
         val remote = storage.list()
         val cloud = cloudFiles(remote)
         val state = State(stateDir, storage.stateName)
@@ -315,12 +324,12 @@ class SyncEngine(
         var n = dropDeletedThere(remote, state)
         // folders that are empty in the storage
         for (marker in remote.keys) {
-            if (!marker.endsWith("/$KEEP") || marker.substringBefore('/') !in PLATFORMS || badName(marker) != null) continue
+            if (!marker.endsWith("/$KEEP") || marker.startsWith(".") || badName(marker) != null) continue
             val folder = File(root, marker.removeSuffix("/$KEEP"))
             if (folder.exists() || !folder.canonicalPath.startsWith(rootPath)) continue
-            if (!placeholders && !marker.startsWith("$platform/")) continue
+            if (!placeholders) continue // the phone shows folders in the app
             if (folder.mkdirs()) {
-                if (marker.startsWith("$platform/")) state.put(marker, EMPTY_SHA, remote.getValue(marker).sha, marker)
+                state.put(marker, EMPTY_SHA, remote.getValue(marker).sha, marker)
                 n++
             }
         }
@@ -336,11 +345,14 @@ class SyncEngine(
                 val ph = placeholderOf(path)
                 if (real.isFile) {
                     if (ph.isFile) ph.delete()
-                    if (cf.platform == platform) continue // the device has it: uploads keep the storage up to date
-                    // changed in the storage since it was downloaded (an edit made here alone is left alone)
+                    // changed in the storage since the last sync (an edit made here alone goes up instead)
                     val known = state.remote(path)
-                    val changed = if (cf.encrypted || known != null) known != cf.remote.sha else sha(real) != cf.remote.sha
-                    if (!changed) continue
+                    if (known == null) {
+                        // no record of a sync: the same file is simply noted; a different one is left to upload
+                        if (!cf.encrypted && sha(real) == cf.remote.sha) state.put(path, cf.remote.sha, cf.remote.sha, cf.stored)
+                        continue
+                    }
+                    if (known == cf.remote.sha) continue
                     if (cf.encrypted) {
                         if (password.isEmpty()) continue
                         key = key ?: Crypto.key(password, storage.readBytes(remote[Crypto.META_FILE]!!).decodeToString())
@@ -358,11 +370,9 @@ class SyncEngine(
                 reportOnce(path, t("cloud_skipped", path, e.message ?: e.javaClass.simpleName))
             }
         }
-        for (p in PLATFORMS) {
-            File(root, p).walkTopDown().filter { isPlaceholder(it) }.forEach { ph ->
-                val path = cloudPath(ph)
-                if (!placeholders || path == null || path !in cloud) { ph.delete(); n++ }
-            }
+        root.walkTopDown().filter { isPlaceholder(it) }.forEach { ph ->
+            val path = cloudPath(ph)
+            if (!placeholders || path == null || path !in cloud) { ph.delete(); n++ }
         }
         state.save()
         return n
@@ -411,13 +421,13 @@ class SyncEngine(
     fun index(storage: Storage): CloudIndex {
         val remote = storage.list()
         val files = cloudFiles(remote)
-        val folders = HashSet<String>(PLATFORMS)
+        val folders = HashSet<String>()
         fun addParents(path: String) {
             var p = path.substringBeforeLast('/', "")
             while (p.isNotEmpty() && folders.add(p)) p = p.substringBeforeLast('/', "")
         }
         files.keys.forEach(::addParents)
-        remote.keys.filter { it.endsWith("/$KEEP") && it.substringBefore('/') in PLATFORMS }.forEach(::addParents)
+        remote.keys.filter { it.endsWith("/$KEEP") && !it.startsWith(".") }.forEach(::addParents)
         return CloudIndex(files, folders)
     }
 
@@ -479,8 +489,8 @@ class SyncEngine(
      * the next upload brings them back. A device that never uploaded a file (a new one) deletes nothing.
      */
     private fun dropDeletedThere(remote: Map<String, Storage.Remote>, state: State): Int {
-        // nothing of this system in the storage at all: rather a lost backup folder than deletions, keep everything
-        if (remote.keys.none { it.startsWith("$platform/") }) return 0
+        // nothing in the storage at all: rather a lost backup folder than deletions, keep everything
+        if (remote.keys.none { it != Crypto.META_FILE && it != "README.md" }) return 0
         var n = 0
         for ((path, file) in localFiles()) {
             val stored = state.stored(path) ?: continue
@@ -571,7 +581,7 @@ class SyncEngine(
 
     /** Deletes a folder with everything in it from the storage and from the device */
     fun deleteFolder(storage: Storage, folder: String, message: String) = synchronized(LOCK) {
-        require('/' in folder && folder.substringBefore('/') in PLATFORMS) { folder }
+        require(folder.isNotEmpty() && !folder.startsWith(".")) { folder }
         val batch = storage.begin()
         storage.list().keys.filter { it.startsWith("$folder/") }.forEach(batch::delete)
         batch.deleteFolder(folder)
@@ -585,7 +595,7 @@ class SyncEngine(
      * the files again, and on the device if it has them. Refused if something is already at [to].
      */
     fun move(storage: Storage, from: String, to: String, message: String) = synchronized(LOCK) {
-        require(from.substringBefore('/') in PLATFORMS && to.substringBefore('/') in PLATFORMS && '/' in from && '/' in to)
+        require(from.isNotEmpty() && to.isNotEmpty() && !to.startsWith("."))
         if (to == from) return
         if (to.startsWith("$from/")) throw IOException(t("cloud_move_inside"))
         val remote = storage.list()
@@ -623,7 +633,7 @@ class SyncEngine(
 
     /** A new empty folder in the storage (and on the device if it is in the own subfolder) */
     fun createFolder(storage: Storage, path: String, message: String) = synchronized(LOCK) {
-        require(path.substringBefore('/') in PLATFORMS && '/' in path)
+        require(path.isNotEmpty() && !path.startsWith("."))
         badName(path)?.let { throw IOException(t("cloud_bad_name", path, it)) }
         val marker = "$path/$KEEP"
         val index = index(storage)
@@ -631,7 +641,7 @@ class SyncEngine(
         val batch = storage.begin()
         val sha = batch.put(marker, ByteArray(0))
         batch.commit(message)
-        if (path.startsWith("$platform/")) {
+        if (placeholders) { // the computer shows it in its folder
             File(root, path).mkdirs()
             val state = State(stateDir, storage.stateName)
             state.put(marker, EMPTY_SHA, sha, marker)

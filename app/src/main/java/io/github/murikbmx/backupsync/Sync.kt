@@ -90,8 +90,8 @@ object Sync {
     /** The backup folder in the root of the shared storage, with the Android, Windows and Linux subfolders */
     val dir: File get() = File(Environment.getExternalStorageDirectory(), FOLDER)
 
-    /** The subfolder the phone uploads: exports of the apps go here */
-    val ownDir: File get() = File(dir, PLATFORM)
+    /** The folder the phone syncs (all of it): exports of the apps can go anywhere in it */
+    val ownDir: File get() = dir
 
     fun hasFilesAccess() = Environment.isExternalStorageManager()
 
@@ -143,7 +143,7 @@ object Sync {
         try {
             prepareFolder()
             if (engine(context).nothingToUpload()) {
-                if (!auto) SyncLog.add(str(R.string.folder_empty, "$FOLDER/$PLATFORM"))
+                if (!auto) SyncLog.add(str(R.string.folder_empty, FOLDER))
                 return 0
             }
             val n = engine(context).upload(storage(prefs), prefs.password, "Backup from ${Build.MODEL}, ${now()}")

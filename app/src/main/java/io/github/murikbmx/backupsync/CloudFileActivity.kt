@@ -288,7 +288,7 @@ private fun KeepDialog(uri: Uri, name: String, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    val target = "${Sync.FOLDER}/${Sync.PLATFORM}"
+    val target = Sync.FOLDER
     AlertDialog(
         onDismissRequest = { if (!working) onClose() },
         icon = { Icon(Icons.Outlined.Upload, null) },

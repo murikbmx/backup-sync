@@ -317,7 +317,7 @@ private fun App() {
                             Icon(Icons.Outlined.Folder, null, tint = on)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(str(R.string.folder_title, "${Sync.FOLDER}/${Sync.PLATFORM}"), style = MaterialTheme.typography.titleMedium, color = on)
+                                Text(str(R.string.folder_title, Sync.FOLDER), style = MaterialTheme.typography.titleMedium, color = on)
                                 Text(
                                     if (filesAccess) str(R.string.folder_stats, plural(R.plurals.files, fileCount), sizeText(folderSize)) else str(R.string.no_storage_access),
                                     style = MaterialTheme.typography.bodyMedium, color = on,
@@ -331,7 +331,7 @@ private fun App() {
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            str(R.string.folders_hint, "${Sync.FOLDER}/${Sync.PLATFORM}"),
+                            str(R.string.folders_hint, Sync.FOLDER),
                             style = MaterialTheme.typography.bodySmall, color = on,
                         )
                         Spacer(Modifier.height(20.dp))

@@ -16,8 +16,8 @@
     <string name="autostart">Start with the system</string>
     <string name="autostart_hint">Starts minimized to the tray, so auto sync keeps running</string>
     <string name="autostart_unavailable">Available in the installed app</string>
-    <string name="folders_hint_desktop">Whatever you put into %1$s goes to the cloud right away. What is only in the cloud (files of your other systems, or ones deleted here) lies in the subfolders as empty placeholders that take no space: open one, or right-click it, to download, delete it or see its info.</string>
-    <string name="cloud_not_ours">This is not a file of another system in the Backup Sync folder.</string>
+    <string name="folders_hint_desktop">Whatever you put into %1$s, in any folder you make there, goes to the cloud right away; the same folder is on your other devices. What is only in the cloud lies there as an empty placeholder that takes no space: open it, or right-click it, to download, delete it or see its info.</string>
+    <string name="cloud_not_ours">This is not in the Backup Sync folder.</string>
     <string name="cloud_show">Show in folder</string>
     <string name="cloud_download_open">Download and open</string>
     <string name="cloud_type">Backup Sync: in the cloud</string>
