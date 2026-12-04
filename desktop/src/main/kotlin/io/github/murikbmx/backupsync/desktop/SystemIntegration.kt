@@ -68,6 +68,140 @@ object SystemIntegration {
         run("reg", "delete", "HKCU\\Software\\Classes\\Applications\\Explorer.exe\\Drives\\$letter", "/f")
     }
 
+    // -------------------- placeholders of the other systems' files --------------------
+
+    /**
+     * Placeholders ("<name>.cloud") open the small window of the app; the right-click menu gets its actions.
+     * Windows: a file type of the user (HKCU) that hides the ".cloud" ending, plus "Backup Sync…" and
+     * "Free up space" on downloaded files in the other systems' subfolders. Linux: a MIME type, the app as
+     * its handler, and menu entries for Dolphin, Nemo and Nautilus. Done again on every start, so that the
+     * entries follow the installed app and the folder.
+     */
+    fun registerCloudFiles(folder: File, others: List<String>) {
+        val exe = launcher ?: return
+        if (isWindows) registerWindows(exe, folder, others) else registerLinux(exe)
+    }
+
+    /** A .reg file is imported in one go: quotes in the commands pass through intact */
+    private fun regImport(entries: List<Triple<String, String?, String>>): Boolean {
+        fun esc(v: String) = v.replace("\\", "\\\\").replace("\"", "\\\"")
+        val text = StringBuilder("Windows Registry Editor Version 5.00\r\n")
+        for ((key, keyEntries) in entries.groupBy { it.first }) {
+            text.append("\r\n[").append(key).append("]\r\n")
+            for ((_, name, value) in keyEntries) {
+                text.append(if (name == null) "@" else "\"${esc(name)}\"").append("=\"").append(esc(value)).append("\"\r\n")
+            }
+        }
+        val file = File.createTempFile("backupsync", ".reg")
+        return try {
+            file.writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + text.toString().toByteArray(Charsets.UTF_16LE))
+            run("reg", "import", file.path).first == 0
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun registerWindows(exe: String, folder: File, others: List<String>) {
+        val classes = "HKEY_CURRENT_USER\\Software\\Classes"
+        val type = "$classes\\BackupSync.Cloud"
+        val icon = "\"$exe\",0"
+        fun cmd(action: String?) = "\"$exe\" " + (action?.let { "--cloud $it " } ?: "") + "\"%1\""
+        val e = ArrayList<Triple<String, String?, String>>()
+        e += Triple("$classes\\.cloud", null, "BackupSync.Cloud")
+        e += Triple(type, null, s("cloud_type"))
+        e += Triple(type, "NeverShowExt", "")
+        e += Triple("$type\\DefaultIcon", null, icon)
+        e += Triple("$type\\shell", null, "open")
+        e += Triple("$type\\shell\\open", null, s("cloud_menu_open"))
+        e += Triple("$type\\shell\\open\\command", null, cmd(null))
+        for ((verb, label) in listOf("download" to "cloud_download", "info" to "cloud_info", "delete" to "cloud_delete")) {
+            e += Triple("$type\\shell\\$verb", "MUIVerb", s(label))
+            e += Triple("$type\\shell\\$verb", "Icon", icon)
+            e += Triple("$type\\shell\\$verb\\command", null, cmd(verb))
+        }
+        // downloaded files of the other systems: only in their subfolders
+        val where = others.joinToString(" OR ") { "System.ItemFolderPathDisplay:~<\"${File(folder, it).absolutePath}\"" }
+        for ((verb, label, action) in listOf(Triple("BackupSync.Menu", "cloud_menu_more", "open"), Triple("BackupSync.Free", "cloud_free_up", "free"))) {
+            val key = "$classes\\*\\shell\\$verb"
+            e += Triple(key, "MUIVerb", s(label))
+            e += Triple(key, "Icon", icon)
+            e += Triple(key, "AppliesTo", where)
+            e += Triple("$key\\command", null, cmd(action))
+        }
+        regImport(e)
+        run("ie4uinit.exe", "-show") // icons of the new file type
+    }
+
+    private fun registerLinux(exe: String) {
+        val home = System.getProperty("user.home")
+        val data = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() } ?: "$home/.local/share"
+        val mime = "application/x-backupsync-cloud"
+        val icon = File(File(exe).parentFile.parentFile, "lib/backup-sync.png").takeIf { it.isFile }?.path ?: "folder-cloud"
+        fun write(path: String, text: String, executable: Boolean = false) {
+            val f = File(path)
+            f.parentFile.mkdirs()
+            if (!f.isFile || f.readText() != text) f.writeText(text)
+            if (executable) f.setExecutable(true, true)
+        }
+        val q = "\"$exe\""
+        val actions = listOf("download" to "cloud_download", "info" to "cloud_info", "delete" to "cloud_delete")
+
+        write(
+            "$data/mime/packages/backup-sync-cloud.xml",
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+              <mime-type type="$mime">
+                <comment>${s("cloud_type")}</comment>
+                <icon name="folder-cloud"/>
+                <glob pattern="*.cloud" weight="90"/>
+              </mime-type>
+            </mime-info>
+            """.trimIndent() + "\n",
+        )
+        run("update-mime-database", "$data/mime")
+
+        write(
+            "$data/applications/backup-sync-cloud.desktop",
+            buildString {
+                append("[Desktop Entry]\nType=Application\nName=Backup Sync\nNoDisplay=true\n")
+                append("Icon=$icon\nExec=$q %f\nMimeType=$mime;\n")
+                append("Actions=").append(actions.joinToString("") { it.first + ";" }).append("\n")
+                for ((a, label) in actions) append("\n[Desktop Action $a]\nName=${s(label)}\nExec=$q --cloud $a %f\n")
+            },
+        )
+        run("update-desktop-database", "$data/applications")
+        run("xdg-mime", "default", "backup-sync-cloud.desktop", mime)
+
+        // Dolphin (KDE): a submenu on placeholders
+        write(
+            "$data/kio/servicemenus/backup-sync-cloud.desktop",
+            buildString {
+                append("[Desktop Entry]\nType=Service\nMimeType=$mime;\nX-KDE-Submenu=Backup Sync\n")
+                append("Actions=").append(actions.joinToString("") { it.first + ";" }).append("\n")
+                for ((a, label) in actions) append("\n[Desktop Action $a]\nName=${s(label)}\nIcon=$icon\nExec=$q --cloud $a %f\n")
+            },
+            executable = true,
+        )
+        // Nemo (Cinnamon): entries on placeholders
+        for ((a, label) in actions) {
+            write(
+                "$data/nemo/actions/backup-sync-$a.nemo_action",
+                "[Nemo Action]\nName=${s(label)}\nComment=Backup Sync\nExec=$q --cloud $a %F\n" +
+                    "Icon-Name=folder-cloud\nSelection=s\nExtensions=cloud;\n",
+            )
+        }
+        // Nautilus (GNOME): Scripts → Backup Sync, for placeholders and downloaded files
+        val scripts = "$data/nautilus/scripts/Backup Sync"
+        for ((a, label) in actions + ("free" to "cloud_free_up")) {
+            write(
+                "$scripts/${s(label)}",
+                "#!/bin/sh\nIFS='\n'\nfor f in \$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS; do exec $q --cloud $a \"\$f\"; done\n",
+                executable = true,
+            )
+        }
+    }
+
     // -------------------- autostart --------------------
 
     private const val RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"

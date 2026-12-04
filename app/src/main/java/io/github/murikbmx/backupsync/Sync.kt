@@ -33,16 +33,6 @@ class Prefs(context: Context) {
     var password: String
         get() = p.getString("password", "") ?: ""
         set(v) = p.edit().putString("password", v).apply()
-    var withContacts: Boolean
-        get() = p.getBoolean("contacts", true)
-        set(v) = p.edit().putBoolean("contacts", v).apply()
-    var autoSync: Boolean
-        get() = p.getBoolean("auto", false)
-        set(v) = p.edit().putBoolean("auto", v).apply()
-    /** auto sync interval in minutes, 0: right after a file changes */
-    var interval: Int
-        get() = p.getInt("interval", 0)
-        set(v) = p.edit().putInt("interval", v).apply()
     var lastSync: String
         get() = p.getString("last", "") ?: ""
         set(v) = p.edit().putString("last", v).apply()
@@ -127,21 +117,14 @@ object Sync {
 
     private fun now(): String = SimpleDateFormat("d MMM, HH:mm", Locale.getDefault()).format(Date())
 
-    private fun contactsAllowed(context: Context) =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-
-    /** Saves the contacts, then uploads new and changed files. Returns the number uploaded. */
-    fun upload(context: Context, auto: Boolean = false): Int {
+    /** Uploads new and changed files of the own subfolder. Returns the number uploaded. */
+    fun upload(context: Context, auto: Boolean = true): Int {
         val prefs = Prefs(context)
         if (!prefs.configured) throw GitHubException(str(R.string.no_repo))
         if (!hasFilesAccess()) throw IOException(str(R.string.no_files_access))
         SyncLog.setBusy(str(if (auto) R.string.auto_sync else R.string.uploading))
         try {
             prepareFolder()
-            if (prefs.withContacts && contactsAllowed(context)) {
-                val n = Contacts.export(context, File(ownDir, Contacts.FILE_NAME))
-                if (!auto) SyncLog.add(str(R.string.contacts_saved, n))
-            }
             if (localFiles().isEmpty()) {
                 if (!auto) SyncLog.add(str(R.string.folder_empty, "$FOLDER/$PLATFORM"))
                 return 0
@@ -153,6 +136,35 @@ object Sync {
             SyncLog.setBusy(null)
         }
     }
+
+    /** Placeholders for the computers' files, updates of downloaded ones. Returns the number of changes. */
+    fun refresh(context: Context): Int {
+        val prefs = Prefs(context)
+        prepareFolder()
+        return engine(context).refresh(storage(prefs), prefs.password)
+    }
+
+    /** The backup path ("Windows/a.txt") of a placeholder or a downloaded file of a computer; null for others */
+    fun cloudPath(file: File): String? = engine().cloudPath(file)
+
+    fun info(context: Context, path: String): SyncEngine.CloudFile? = engine(context).info(storage(Prefs(context)), path)
+
+    /** Downloads a file of a computer in place of its placeholder */
+    fun fetch(context: Context, path: String): File {
+        val prefs = Prefs(context)
+        SyncLog.setBusy(str(R.string.downloading))
+        try {
+            return engine(context).fetch(storage(prefs), prefs.password, path)
+        } finally {
+            SyncLog.setBusy(null)
+        }
+    }
+
+    fun freeUp(context: Context, path: String) = engine(context).freeUp(path)
+
+    /** Deletes a file of a computer from the storage and from the phone */
+    fun delete(context: Context, path: String) =
+        engine(context).delete(storage(Prefs(context)), path, "Deleted on ${Build.MODEL}: $path")
 
     /** True if the repo holds encrypted files: importing needs the password */
     fun isEncrypted(context: Context): Boolean = engine(context).isEncrypted(storage(Prefs(context)))

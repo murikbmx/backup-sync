@@ -158,6 +158,141 @@ class SyncEngine(
         return n
     }
 
+    // -------------------- the other systems' files: placeholders --------------------
+
+    /** A file of another system in the storage; [path] is the plain one ("Windows/Documents/a.txt") */
+    class CloudFile(val path: String, val stored: String, internal val remote: Storage.Remote, val encrypted: Boolean) {
+        val name: String get() = path.substringAfterLast('/')
+        val platform: String get() = path.substringBefore('/')
+        /** plain size, -1 if unknown */
+        val size: Long get() = if (remote.size < 0) -1 else if (encrypted) maxOf(0, remote.size - Crypto.OVERHEAD) else remote.size
+    }
+
+    private val others get() = PLATFORMS - platform
+
+    private fun cloudFiles(remote: Map<String, Storage.Remote>): Map<String, CloudFile> {
+        val encryptedBackup = remote.containsKey(Crypto.META_FILE)
+        val out = HashMap<String, CloudFile>()
+        for ((stored, r) in remote) {
+            if ('/' !in stored || stored.substringBefore('/') !in others) continue
+            val encrypted = encryptedBackup && stored.endsWith(Crypto.SUFFIX)
+            val path = if (encrypted) stored.removeSuffix(Crypto.SUFFIX) else stored
+            if (path.endsWith(".part") || path.endsWith(PLACEHOLDER)) continue
+            out[path] = CloudFile(path, stored, r, encrypted)
+        }
+        return out
+    }
+
+    private fun placeholderOf(path: String) = File(root, path + PLACEHOLDER)
+
+    /**
+     * The path in the backup ("Windows/a.txt") of a placeholder or a downloaded file of another system,
+     * null for any other file
+     */
+    fun cloudPath(file: File): String? {
+        val rootPath = root.canonicalFile.toPath()
+        val f = file.canonicalFile.toPath()
+        if (!f.startsWith(rootPath)) return null
+        val rel = rootPath.relativize(f).toString().replace(File.separatorChar, '/').removeSuffix(PLACEHOLDER)
+        if ('/' !in rel || rel.substringBefore('/') !in others) return null
+        return rel
+    }
+
+    fun isPlaceholder(file: File) = file.name.endsWith(PLACEHOLDER) && file.isFile && file.length() == 0L
+
+    /**
+     * Shows the files of the other systems: a 0-byte "<name>.cloud" for every file that is only in the storage,
+     * removes placeholders of files gone from it, and updates downloaded files that changed there.
+     * Returns the number of files that changed on the device.
+     */
+    fun refresh(storage: Storage, password: String): Int = synchronized(LOCK) {
+        dir.mkdirs()
+        val remote = storage.list()
+        val cloud = cloudFiles(remote)
+        val state = State(stateDir, storage.stateName)
+        var key: Crypto.Key? = null
+        val rootPath = root.canonicalPath + File.separator
+        var n = 0
+        for ((path, cf) in cloud) {
+            val real = File(root, path)
+            if (!real.canonicalPath.startsWith(rootPath)) continue
+            val ph = placeholderOf(path)
+            if (real.isFile) {
+                if (ph.isFile) ph.delete()
+                val changed = if (cf.encrypted) state.remote(path) != cf.remote.sha else GitHub.blobSha(real) != cf.remote.sha
+                if (!changed) continue
+                if (cf.encrypted) {
+                    if (password.isEmpty()) continue
+                    key = key ?: Crypto.key(password, storage.read(remote[Crypto.META_FILE]!!).decodeToString())
+                }
+                fetch(storage, cf, key, real, state)
+                n++
+            } else if (!ph.exists()) {
+                ph.parentFile?.mkdirs()
+                ph.createNewFile()
+                n++
+            }
+        }
+        for (p in others) {
+            File(root, p).walkTopDown().filter { isPlaceholder(it) }.forEach { ph ->
+                val path = cloudPath(ph)
+                if (path == null || path !in cloud) { ph.delete(); n++ }
+            }
+        }
+        state.save()
+        return n
+    }
+
+    private fun fetch(storage: Storage, cf: CloudFile, key: Crypto.Key?, target: File, state: State) {
+        log("↓ ${cf.path}" + if (cf.encrypted) " 🔓" else "")
+        val data = storage.read(cf.remote)
+        val bytes = if (cf.encrypted) Crypto.decrypt(data, key!!.spec) else data
+        write(target, bytes)
+        state.put(cf.path, GitHub.blobSha(bytes), cf.remote.sha)
+    }
+
+    /** The file in the storage; null if it is no longer there */
+    fun info(storage: Storage, path: String): CloudFile? = cloudFiles(storage.list())[path]
+
+    /** Downloads a file of another system in place of its placeholder. Returns the downloaded file. */
+    fun fetch(storage: Storage, password: String, path: String): File = synchronized(LOCK) {
+        val remote = storage.list()
+        val cf = cloudFiles(remote)[path] ?: throw IOException(t("cloud_gone", path))
+        val key = if (cf.encrypted) {
+            if (password.isEmpty()) throw WrongPasswordException()
+            Crypto.key(password, storage.read(remote[Crypto.META_FILE]!!).decodeToString())
+        } else null
+        val state = State(stateDir, storage.stateName)
+        val real = File(root, path)
+        fetch(storage, cf, key, real, state)
+        state.save()
+        placeholderOf(path).delete()
+        return real
+    }
+
+    /** Turns a downloaded file of another system back into a placeholder; it stays in the storage */
+    fun freeUp(path: String) = synchronized(LOCK) {
+        val real = File(root, path)
+        val ph = placeholderOf(path)
+        ph.parentFile?.mkdirs()
+        ph.createNewFile()
+        real.delete()
+        log("☁ $path")
+    }
+
+    /** Deletes a file of another system from the storage and from the device */
+    fun delete(storage: Storage, path: String, message: String) = synchronized(LOCK) {
+        val cf = cloudFiles(storage.list())[path]
+        if (cf != null) {
+            val batch = storage.begin()
+            batch.delete(cf.stored)
+            batch.commit(message)
+        }
+        File(root, path).delete()
+        placeholderOf(path).delete()
+        log("✕ $path")
+    }
+
     private fun tooBig(path: String, file: File): Boolean {
         if (file.length() <= MAX_FILE) return false
         log(t("skipped_big", path, MAX_FILE / 1024 / 1024))
@@ -175,6 +310,8 @@ class SyncEngine(
     }
 
     companion object {
+        /** Ending of a placeholder: a 0-byte file standing for a file of another system that is only in the storage */
+        const val PLACEHOLDER = ".cloud"
         const val MAX_FILE = 50L * 1024 * 1024
         val PLATFORMS = listOf("Android", "Windows", "Linux")
         private val LOCK = Any()

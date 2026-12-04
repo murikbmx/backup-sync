@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name" translatable="false">Backup Sync</string>
     <string name="no_repo">Repository or token is not set</string>
-    <string name="auto_uploaded">Auto sync: uploaded %d</string>
+    <string name="auto_uploaded">Sent to the cloud: %d</string>
     <string name="synced_at">Synced %1$s · %2$s</string>
     <string name="password_mismatch">The password does not match the backup in the repo</string>
     <string name="auto_error">Auto sync: %s</string>
@@ -79,7 +79,7 @@
         <item quantity="one">%d contact already on the phone is skipped</item>
         <item quantity="other">%d contacts already on the phone are skipped</item>
     </plurals>
-    <string name="folders_hint">Put the settings exports of this device into %1$s. Import also brings the backups of your other systems into their subfolders.</string>
+    <string name="folders_hint">Whatever you put into %1$s goes to the cloud right away. Files of your other systems lie in their subfolders as empty placeholders (.cloud) and take no space: tap one to download, share, delete it or see its info.</string>
     <string name="storage">Storage</string>
     <string name="storage_github">GitHub</string>
     <string name="storage_mega">MEGA</string>
@@ -103,4 +103,30 @@
     <string name="import_title">Import</string>
     <string name="import_choose">Folders to download from the backup:</string>
     <string name="import_own">this device</string>
+    <string name="sync_on">Files you put into the folder go to the cloud right away</string>
+    <string name="downloading">Downloading…</string>
+    <string name="cloud_gone">%s is no longer in the cloud</string>
+    <string name="cloud_delete_title">Delete %s?</string>
+    <string name="cloud_delete_text">It is deleted from the cloud and from this device: the backup of %s will not have it any more.</string>
+    <string name="cloud_delete">Delete from the cloud</string>
+    <string name="cloud_deleted">Deleted from the cloud: %s</string>
+    <string name="close">Close</string>
+    <string name="cloud_state_local">From %1$s · %2$s · downloaded</string>
+    <string name="cloud_state_cloud">From %1$s · %2$s · in the cloud, takes no space</string>
+    <string name="cloud_info_path">Path: %s</string>
+    <string name="cloud_info_storage">Storage: %s</string>
+    <string name="cloud_info_size">Size: %s</string>
+    <string name="cloud_info_encrypted">Encrypted with your password</string>
+    <string name="cloud_info_plain">Not encrypted</string>
+    <string name="cloud_open">Open</string>
+    <string name="cloud_free_up">Free up space</string>
+    <string name="cloud_download">Download</string>
+    <string name="cloud_downloaded">Downloaded: %s</string>
+    <string name="cloud_share">Share</string>
+    <string name="cloud_info">Info</string>
+    <string name="cloud_info_hide">Hide info</string>
+    <string name="cloud_open_failed">Could not download %1$s: %2$s</string>
+    <string name="keep_text">Put a copy into %s? It goes to the cloud right away.</string>
+    <string name="keep">Put into the folder</string>
+    <string name="keep_done">Added to the folder: %s</string>
 </resources>

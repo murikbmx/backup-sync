@@ -20,6 +20,8 @@ class WrongPasswordException : Exception(t("wrong_password"))
 object Crypto {
     const val META_FILE = ".backupsync.json"
     const val SUFFIX = ".enc"
+    /** Bytes an encrypted file has on top of the plain one: magic, IV and GCM tag */
+    const val OVERHEAD = 4 + 12 + 16
     private val MAGIC = "BSY1".toByteArray()
     private const val ITERATIONS = 310_000
     private const val CHECK = "backupsync-ok"

@@ -40,7 +40,7 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
 
     override fun list(): Map<String, Storage.Remote> {
         load()
-        return files.mapValues { (_, n) -> Storage.Remote(n.handle, n.attrs.optString(HASH_ATTR)) }
+        return files.mapValues { (_, n) -> Storage.Remote(n.handle, n.attrs.optString(HASH_ATTR), n.size) }
     }
 
     override fun read(file: Storage.Remote): ByteArray {

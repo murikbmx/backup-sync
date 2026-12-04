@@ -60,15 +60,17 @@ class GitHub(private val token: String, val repo: String) {
         return Head(branch, commit, tree)
     }
 
-    /** path -> blob sha of every file in the repo */
-    fun files(head: Head): Map<String, String> {
+    class Blob(val sha: String, val size: Long)
+
+    /** path -> blob of every file in the repo */
+    fun files(head: Head): Map<String, Blob> {
         val res = api("GET", "/git/trees/${head.tree}?recursive=1")
         if (res.optBoolean("truncated")) throw GitHubException(t("gh_truncated"))
-        val out = HashMap<String, String>()
+        val out = HashMap<String, Blob>()
         val items = res.getJSONArray("tree")
         for (i in 0 until items.length()) {
             val o = items.getJSONObject(i)
-            if (o.getString("type") == "blob") out[o.getString("path")] = o.getString("sha")
+            if (o.getString("type") == "blob") out[o.getString("path")] = Blob(o.getString("sha"), o.optLong("size", -1))
         }
         return out
     }

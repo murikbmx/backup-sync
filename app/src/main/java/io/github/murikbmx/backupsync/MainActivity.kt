@@ -144,16 +144,11 @@ private fun App() {
     var folderSize by remember { mutableLongStateOf(0L) }
     val busy by SyncLog.busy
     val lastSync by SyncLog.lastSync
-    var withContacts by remember { mutableStateOf(prefs.withContacts) }
-    var autoSync by remember { mutableStateOf(prefs.autoSync) }
-    var interval by remember { mutableIntStateOf(prefs.interval) }
     var token by remember { mutableStateOf(prefs.token) }
     var repo by remember { mutableStateOf(prefs.repo) }
     var password by remember { mutableStateOf(prefs.password) }
     var showToken by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
-    var askImport by remember { mutableStateOf(false) }
-    var importEncrypted by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     var storage by remember { mutableStateOf(prefs.storage) }
     var megaSession by remember { mutableStateOf(Mega.Session.decode(prefs.megaSession)) }
@@ -174,7 +169,10 @@ private fun App() {
             folderSize = files.sumOf { it.length() }
         }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        refresh()
+        SyncService.refreshNow(context) // the computers' files, as they are now
+    }
 
     fun run(block: () -> String) {
         if (working) return
@@ -192,97 +190,7 @@ private fun App() {
         }
     }
 
-    fun upload() = run {
-        val n = Sync.upload(context)
-        if (n == 0) str(R.string.github_up_to_date) else str(R.string.uploaded_n, n)
-    }
-
-    fun download(pass: String?, platforms: Set<String>) = run {
-        val n = Sync.download(context, pass, platforms)
-        if (n == 0) str(R.string.folder_up_to_date) else str(R.string.downloaded_n, n)
-    }
-
-    // an encrypted backup asks for the password on every import
-    fun startImport() {
-        if (working) return
-        working = true
-        scope.launch {
-            val encrypted = try {
-                withContext(Dispatchers.IO) { Sync.isEncrypted(context) }
-            } catch (e: Exception) {
-                working = false
-                snackbar.showSnackbar(errorText(e))
-                return@launch
-            }
-            working = false
-            importEncrypted = encrypted
-            askImport = true
-        }
-    }
-
-    val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted && prefs.autoSync) SyncService.restart(context)
-        if (!granted) {
-            withContacts = false
-            prefs.withContacts = false
-            scope.launch { snackbar.showSnackbar(str(R.string.contacts_denied)) }
-        }
-    }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-
-    fun setAuto(on: Boolean) {
-        autoSync = on
-        prefs.autoSync = on
-        if (on) {
-            if (Build.VERSION.SDK_INT >= 33 &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            SyncService.start(context)
-        } else {
-            SyncService.stop(context)
-        }
-    }
-
-    // contacts already on the phone are skipped, the rest goes to the import of the Contacts app
-    fun restoreContacts() {
-        val file = File(Sync.ownDir, Contacts.FILE_NAME)
-        if (!file.isFile) {
-            scope.launch { snackbar.showSnackbar(str(R.string.no_vcf, Contacts.FILE_NAME)) }
-            return
-        }
-        if (working) return
-        working = true
-        scope.launch {
-            val result = try {
-                withContext<Pair<File?, Int>>(Dispatchers.IO) {
-                    val vcards = file.readText()
-                    val canRead = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-                    val filtered = if (canRead) DuplicateFilter.filter(context.contentResolver, vcards) else null
-                    if (filtered != null && filtered.imported == 0) return@withContext null to filtered.skipped
-                    val out = File(context.cacheDir, "restore.vcf")
-                    out.writeText(filtered?.vcards ?: vcards)
-                    out to (filtered?.skipped ?: 0)
-                }
-            } catch (e: Exception) {
-                working = false
-                snackbar.showSnackbar(errorText(e))
-                return@launch
-            }
-            working = false
-            val (out, skipped) = result
-            if (out == null) {
-                snackbar.showSnackbar(str(R.string.all_contacts_exist))
-                return@launch
-            }
-            if (skipped > 0) SyncLog.add(plural(R.plurals.contacts_skipped, skipped))
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", out)
-            val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "text/x-vcard")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            runCatching { context.startActivity(intent) }
-                .onFailure { snackbar.showSnackbar(str(R.string.no_contacts_app)) }
-            if (skipped > 0) snackbar.showSnackbar(plural(R.plurals.contacts_skipped, skipped))
-        }
-    }
 
     fun megaLogin(code: String?) {
         if (working) return
@@ -302,7 +210,7 @@ private fun App() {
                     megaSession = Mega.Session.decode(prefs.megaSession)
                     megaPassword = ""
                     SyncLog.add(str(R.string.mega_logged_in, megaEmail))
-                    if (prefs.autoSync) SyncService.restart(context)
+                    SyncService.restart(context)
                 }
                 "2fa" -> askCode = true
                 else -> snackbar.showSnackbar(error)
@@ -314,13 +222,6 @@ private fun App() {
         CodeDialog(onDismiss = { askCode = false }, onConfirm = { c -> askCode = false; megaLogin(c) })
     }
 
-    if (askImport) {
-        ImportDialog(
-            own = Sync.PLATFORM, encrypted = importEncrypted,
-            onDismiss = { askImport = false },
-            onConfirm = { platforms, pass -> askImport = false; download(pass, platforms) },
-        )
-    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -385,73 +286,9 @@ private fun App() {
                                 },
                                 modifier = Modifier.fillMaxWidth().height(56.dp),
                             ) { Text(str(R.string.grant_files)) }
-                        } else {
-                            val enabled = configured && busy == null && !working
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                BigAction(str(R.string.export), Icons.Outlined.CloudUpload, enabled, Modifier.weight(1f)) { upload() }
-                                BigAction(str(R.string.import_), Icons.Outlined.CloudDownload, enabled, Modifier.weight(1f), tonal = true) { startImport() }
-                            }
-                            if (!configured) {
-                                Spacer(Modifier.height(10.dp))
-                                Text(str(R.string.set_repo), style = MaterialTheme.typography.bodySmall, color = on)
-                            }
+                        } else if (!configured) {
+                            Text(str(R.string.set_repo), style = MaterialTheme.typography.bodySmall, color = on)
                         }
-                    }
-                }
-            }
-
-            // auto sync
-            item {
-                Section(Icons.Outlined.Sync, str(R.string.auto_sync)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(str(R.string.auto_title), style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                str(R.string.auto_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Switch(checked = autoSync, enabled = configured && filesAccess, onCheckedChange = { setAuto(it) })
-                    }
-                    AnimatedVisibility(visible = autoSync) {
-                        Column {
-                            Spacer(Modifier.height(12.dp))
-                            IntervalPicker(interval) { m ->
-                                interval = m
-                                prefs.interval = m
-                                if (autoSync) SyncService.restart(context)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // contacts
-            item {
-                Section(Icons.Outlined.Contacts, str(R.string.contacts)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(str(R.string.contacts_title), style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                str(R.string.contacts_hint, Contacts.FILE_NAME, "${Sync.FOLDER}/${Sync.PLATFORM}"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(checked = withContacts, onCheckedChange = { on ->
-                            withContacts = on
-                            prefs.withContacts = on
-                            if (autoSync) SyncService.restart(context) // start or stop watching the contacts
-                            if (on && ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-                                contactsPermission.launch(Manifest.permission.READ_CONTACTS)
-                            }
-                        })
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedButton(onClick = { restoreContacts() }, modifier = Modifier.fillMaxWidth()) {
-                        Text(str(R.string.restore_contacts))
                     }
                 }
             }
@@ -466,7 +303,7 @@ private fun App() {
                                 onClick = {
                                     storage = id
                                     prefs.storage = id
-                                    if (prefs.autoSync) SyncService.restart(context)
+                                    SyncService.restart(context)
                                 },
                                 shape = SegmentedButtonDefaults.itemShape(i, 2),
                             ) { Text(str(label)) }
@@ -549,41 +386,12 @@ private fun App() {
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (withContacts && ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            contactsPermission.launch(Manifest.permission.READ_CONTACTS)
-        }
-        if (prefs.autoSync) SyncService.start(context)
-    }
-}
-
-@Composable
-private fun IntervalPicker(minutes: Int, onPick: (Int) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-            modifier = Modifier.fillMaxWidth().clickable { open = true },
-        ) {
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(str(R.string.interval), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                    Text(SyncService.intervalText(minutes), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                }
-                Icon(Icons.Outlined.ExpandMore, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-            }
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            for (m in SyncService.INTERVALS) {
-                DropdownMenuItem(
-                    text = { Text(SyncService.intervalText(m)) },
-                    onClick = {
-                        open = false
-                        onPick(m)
-                    },
-                )
-            }
+    LaunchedEffect(configured, filesAccess) {
+        if (configured && filesAccess) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            SyncService.start(context)
         }
     }
 }
@@ -609,54 +417,6 @@ private fun SecretField(
 }
 
 @Composable
-private fun ImportDialog(own: String, encrypted: Boolean, onDismiss: () -> Unit, onConfirm: (Set<String>, String?) -> Unit) {
-    var chosen by remember { mutableStateOf(setOf(own)) }
-    var value by remember { mutableStateOf("") }
-    var shown by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Outlined.CloudDownload, null) },
-        title = { Text(str(R.string.import_title)) },
-        text = {
-            Column {
-                Text(str(R.string.import_choose))
-                Spacer(Modifier.height(8.dp))
-                for (p in SyncEngine.PLATFORMS) {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { chosen = if (p in chosen) chosen - p else chosen + p },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked = p in chosen, onCheckedChange = { chosen = if (it) chosen + p else chosen - p })
-                        Text(if (p == own) "$p (${str(R.string.import_own)})" else p)
-                    }
-                }
-                if (encrypted) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(str(R.string.encrypted_text))
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = value, onValueChange = { value = it }, label = { Text(str(R.string.password)) }, singleLine = true,
-                        visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { shown = !shown }) {
-                                Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, str(R.string.show))
-                            }
-                        },
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(chosen, if (encrypted) value else null) },
-                enabled = chosen.isNotEmpty() && (!encrypted || value.isNotEmpty()),
-            ) { Text(str(R.string.import_)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) } },
-    )
-}
-
-@Composable
 private fun CodeDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var value by remember { mutableStateOf("") }
     AlertDialog(
@@ -677,27 +437,6 @@ private fun CodeDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
         confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value.length == 6) { Text(str(R.string.mega_login)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.cancel)) } },
     )
-}
-
-@Composable
-private fun BigAction(
-    text: String, icon: ImageVector, enabled: Boolean, modifier: Modifier = Modifier,
-    tonal: Boolean = false, onClick: () -> Unit,
-) {
-    val content: @Composable () -> Unit = {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, null, Modifier.size(28.dp))
-            Spacer(Modifier.height(6.dp))
-            Text(text, style = MaterialTheme.typography.titleMedium)
-        }
-    }
-    val m = modifier.height(96.dp)
-    val shape = RoundedCornerShape(24.dp)
-    if (tonal) {
-        FilledTonalButton(onClick = onClick, enabled = enabled, modifier = m, shape = shape) { content() }
-    } else {
-        Button(onClick = onClick, enabled = enabled, modifier = m, shape = shape) { content() }
-    }
 }
 
 @Composable

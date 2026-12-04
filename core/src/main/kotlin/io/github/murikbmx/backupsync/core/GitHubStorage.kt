@@ -9,7 +9,7 @@ class GitHubStorage(token: String, repo: String) : Storage {
 
     override fun list(): Map<String, Storage.Remote> {
         val h = gh.head().also { head = it }
-        return gh.files(h).mapValues { (_, sha) -> Storage.Remote(sha, sha) }
+        return gh.files(h).mapValues { (_, b) -> Storage.Remote(b.sha, b.sha, b.size) }
     }
 
     override fun read(file: Storage.Remote): ByteArray = gh.blob(file.id)

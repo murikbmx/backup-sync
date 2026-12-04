@@ -6,7 +6,7 @@
     <string name="tray_open">Open Backup Sync</string>
     <string name="tray_export">Export now</string>
     <string name="tray_quit">Quit</string>
-    <string name="tray_hint">Auto sync keeps running in the tray</string>
+    <string name="tray_hint">Closing the window keeps sync running in the tray</string>
     <string name="desktop_contacts_hint">contacts.vcf from the phone is synced like any other file</string>
     <string name="config_hint">Settings, including the token and the password, are kept in %s</string>
     <string name="system">System</string>
@@ -16,4 +16,11 @@
     <string name="autostart">Start with the system</string>
     <string name="autostart_hint">Starts minimized to the tray, so auto sync keeps running</string>
     <string name="autostart_unavailable">Available in the installed app</string>
+    <string name="folders_hint_desktop">Whatever you put into %1$s goes to the cloud right away. Files of your other systems lie in their subfolders as empty placeholders and take no space: open one, or right-click it, to download, delete it or see its info.</string>
+    <string name="cloud_not_ours">This is not a file of another system in the Backup Sync folder.</string>
+    <string name="cloud_show">Show in folder</string>
+    <string name="cloud_download_open">Download and open</string>
+    <string name="cloud_type">Backup Sync: in the cloud</string>
+    <string name="cloud_menu_open">Backup Sync…</string>
+    <string name="cloud_menu_more">Backup Sync…</string>
 </resources>

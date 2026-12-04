@@ -2,8 +2,11 @@ package io.github.murikbmx.backupsync.core
 
 /** Where the backup lives: a GitHub repo or a MEGA folder */
 interface Storage {
-    /** A stored file; [sha] is the git blob hash of its stored bytes (as uploaded, encrypted or not) */
-    class Remote(val id: String, val sha: String)
+    /**
+     * A stored file; [sha] is the git blob hash of its stored bytes (as uploaded, encrypted or not),
+     * [size] the number of stored bytes (-1 if unknown)
+     */
+    class Remote(val id: String, val sha: String, val size: Long = -1)
 
     /** Every file, by its path ("Android/contacts.vcf") */
     fun list(): Map<String, Remote>

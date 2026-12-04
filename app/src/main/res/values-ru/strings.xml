@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="no_repo">Не указан репозиторий или токен</string>
-    <string name="auto_uploaded">Автосинхронизация: выгружено %d</string>
+    <string name="auto_uploaded">Отправлено в облако: %d</string>
     <string name="synced_at">Синхронизировано %1$s · %2$s</string>
     <string name="password_mismatch">Пароль не подходит к бэкапу в репозитории</string>
     <string name="auto_error">Автосинхронизация: %s</string>
@@ -82,7 +82,7 @@
         <item quantity="many">Пропущено %d контактов: уже есть на телефоне</item>
         <item quantity="other">Пропущено %d контакта: уже есть на телефоне</item>
     </plurals>
-    <string name="folders_hint">Экспорты настроек этого устройства кладите в %1$s. Импорт скачивает и бэкапы других систем в их подпапки.</string>
+    <string name="folders_hint">Всё, что кладёте в %1$s, сразу уходит в облако. Файлы других систем лежат в их подпапках пустышками (.cloud) и места не занимают: тапните по пустышке, чтобы скачать, поделиться, удалить или посмотреть информацию.</string>
     <string name="storage">Хранилище</string>
     <string name="storage_github">GitHub</string>
     <string name="storage_mega">MEGA</string>
@@ -106,4 +106,30 @@
     <string name="import_title">Импорт</string>
     <string name="import_choose">Какие папки скачать из бэкапа:</string>
     <string name="import_own">это устройство</string>
+    <string name="sync_on">Файлы из папки сразу уходят в облако</string>
+    <string name="downloading">Скачивание…</string>
+    <string name="cloud_gone">%s больше нет в облаке</string>
+    <string name="cloud_delete_title">Удалить %s?</string>
+    <string name="cloud_delete_text">Файл удалится из облака и с этого устройства: в бэкапе %s его больше не будет.</string>
+    <string name="cloud_delete">Удалить из облака</string>
+    <string name="cloud_deleted">Удалён из облака: %s</string>
+    <string name="close">Закрыть</string>
+    <string name="cloud_state_local">С %1$s · %2$s · скачан</string>
+    <string name="cloud_state_cloud">С %1$s · %2$s · в облаке, место не занимает</string>
+    <string name="cloud_info_path">Путь: %s</string>
+    <string name="cloud_info_storage">Хранилище: %s</string>
+    <string name="cloud_info_size">Размер: %s</string>
+    <string name="cloud_info_encrypted">Зашифрован вашим паролем</string>
+    <string name="cloud_info_plain">Без шифрования</string>
+    <string name="cloud_open">Открыть</string>
+    <string name="cloud_free_up">Освободить место</string>
+    <string name="cloud_download">Скачать</string>
+    <string name="cloud_downloaded">Скачан: %s</string>
+    <string name="cloud_share">Поделиться</string>
+    <string name="cloud_info">Информация</string>
+    <string name="cloud_info_hide">Скрыть информацию</string>
+    <string name="cloud_open_failed">Не удалось скачать %1$s: %2$s</string>
+    <string name="keep_text">Положить копию в %s? Она сразу уйдёт в облако.</string>
+    <string name="keep">Положить в папку</string>
+    <string name="keep_done">Добавлен в папку: %s</string>
 </resources>

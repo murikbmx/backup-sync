@@ -170,6 +170,20 @@ object AppState {
 
     fun isEncrypted() = engine().isEncrypted(storage())
 
+    /** Placeholders for the other systems' files, updates of downloaded ones */
+    fun refresh(): Int = engine().refresh(storage(), Config.password)
+
+    /** The backup path ("Android/a.txt") of a placeholder or a downloaded file of another system; null for others */
+    fun cloudPath(file: File): String? = engine().cloudPath(file)
+
+    fun info(path: String): SyncEngine.CloudFile? = engine().info(storage(), path)
+
+    fun fetch(path: String): File = engine().fetch(storage(), Config.password, path)
+
+    fun freeUp(path: String) = engine().freeUp(path)
+
+    fun delete(path: String) = engine().delete(storage(), path, "Deleted on $host: $path")
+
     fun download(password: String?, platforms: Set<String>): Int {
         busy.value = s("importing")
         try {
@@ -187,63 +201,82 @@ object AppState {
     }
 }
 
-/** Auto sync while the app runs: polls the folder every 10 s ("right after a change") or uploads every N minutes */
+/**
+ * Always on while a storage is set: the own subfolder is checked every second and a change goes to the
+ * storage once the folder has been quiet for 2 s; the files of the other systems show up as placeholders
+ * (checked every minute: the storage cannot tell the computer about changes by itself).
+ */
 object AutoSync {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: kotlinx.coroutines.Job? = null
+    @Volatile private var refreshWanted = true
 
     private fun snapshot(): Map<String, Pair<Long, Long>> =
         AppState.localFiles().mapValues { (_, f) -> f.length() to f.lastModified() }
 
+    /** Checks the other systems' files at once (the window was opened, the settings changed) */
+    fun refreshNow() {
+        refreshWanted = true
+    }
+
     fun restart() {
         job?.cancel()
-        job = null
-        if (!Config.autoSync) return
-        val interval = Config.interval
+        refreshWanted = true
         job = scope.launch {
-            if (interval == 0) {
-                var last = runCatching { snapshot() }.getOrDefault(emptyMap())
-                var lastFull = 0L
-                var pending = true // catch up with what changed while the app was closed
-                var retryAt = 0L
-                while (true) {
-                    delay(10_000)
+            var last = emptyMap<String, Pair<Long, Long>>()
+            var pending = false
+            var changedAt = 0L
+            var retryAt = 0L
+            var refreshedAt = 0L
+            while (true) {
+                if (Config.configured) {
                     val now = System.currentTimeMillis()
                     val snap = runCatching { snapshot() }.getOrDefault(last)
-                    val changed = snap != last
-                    last = snap
-                    if (changed) { pending = true; continue } // wait until the folder is quiet for 10 s
-                    if (now - lastFull > 60 * 60_000L) pending = true
-                    if (pending && now >= retryAt) {
-                        retryAt = if (run()) 0L else now + 5 * 60_000L
-                        if (retryAt == 0L) { pending = false; lastFull = now }
+                    if (snap != last) {
+                        last = snap
+                        pending = true
+                        changedAt = now
+                    }
+                    if (pending && now - changedAt >= QUIET_MS && now >= retryAt) {
+                        if (upload()) pending = false else retryAt = now + RETRY_MS
+                    }
+                    if (refreshWanted || now - refreshedAt >= REFRESH_MS) {
+                        refreshWanted = false
+                        refreshedAt = now
+                        refresh()
                     }
                 }
-            } else {
-                while (true) {
-                    if (!run()) {
-                        delay(5 * 60_000L)
-                        continue
-                    }
-                    delay(interval * 60_000L)
-                }
+                delay(1_000)
             }
         }
     }
 
-    /** One upload; false on an error (retried later) */
-    private fun run(): Boolean {
-        if (!Config.configured) return true
-        return try {
-            val n = AppState.upload(auto = true)
-            if (n > 0) AppState.add(s("auto_uploaded", n))
-            true
+    /** False on an error (retried later) */
+    private fun upload(): Boolean = try {
+        val n = AppState.upload(auto = true)
+        if (n > 0) AppState.add(s("auto_uploaded", n))
+        true
+    } catch (e: Exception) {
+        fail(e)
+        false
+    }
+
+    private fun refresh() {
+        try {
+            AppState.refresh()
         } catch (e: Exception) {
-            val msg = if (e is WrongPasswordException) s("password_mismatch") else e.message ?: e.javaClass.simpleName
-            AppState.add(s("auto_error", msg))
-            false
+            fail(e)
         }
     }
+
+    private fun fail(e: Exception) {
+        val msg = if (e is WrongPasswordException) s("password_mismatch") else e.message ?: e.javaClass.simpleName
+        AppState.add(s("auto_error", msg))
+    }
+
+    private const val QUIET_MS = 2_000L
+    private const val RETRY_MS = 60_000L
+    private const val REFRESH_MS = 60_000L
 }
 
 val INTERVALS = listOf(0, 15, 30, 60, 180, 360, 720, 1440)
@@ -276,7 +309,7 @@ private fun openFolder(dir: File) {
 
 private val Blue = Color(0xFF1F6FEB)
 
-private fun colors(dark: Boolean): ColorScheme = if (dark) {
+fun colors(dark: Boolean): ColorScheme = if (dark) {
     darkColorScheme(
         primary = Color(0xFFA8C7FF), onPrimary = Color(0xFF002F65),
         primaryContainer = Color(0xFF00458E), onPrimaryContainer = Color(0xFFD6E3FF),
@@ -292,7 +325,12 @@ private fun colors(dark: Boolean): ColorScheme = if (dark) {
 
 fun main(args: Array<String>) {
     Texts.provider = { key, args2 -> Strings.get(key, *args2) }
+    // a placeholder opened in Explorer or the file manager, or an action from its right-click menu
+    if (CloudWindow.handle(args)) return
     AutoSync.restart()
+    Thread {
+        runCatching { SystemIntegration.registerCloudFiles(Config.folder, SyncEngine.PLATFORMS - AppState.platform) }
+    }.start()
     if (SystemIntegration.isWindows) {
         Thread {
             // the drive letter of the first versions gives way to the item in Explorer
@@ -318,21 +356,14 @@ fun main(args: Array<String>) {
             onAction = { visible = true },
             menu = {
                 Item(s("tray_open"), onClick = { visible = true })
-                Item(s("tray_export"), onClick = {
-                    trayScope.launch(Dispatchers.IO) {
-                        runCatching { AppState.upload() }
-                            .onSuccess { n -> AppState.add(if (n == 0) s("github_up_to_date") else s("uploaded_n", n)) }
-                            .onFailure { AppState.add(errorText(it)) }
-                    }
-                })
                 Separator()
                 Item(s("tray_quit"), onClick = ::exitApplication)
             },
         )
         Window(
             onCloseRequest = {
-                // with auto sync on, closing the window keeps the app in the tray
-                if (Config.autoSync) visible = false else exitApplication()
+                // sync keeps running in the tray
+                visible = false
             },
             visible = visible,
             title = "Backup Sync",
@@ -358,8 +389,6 @@ private fun App() {
     var folder by AppState.folder
     var fileCount by remember { mutableIntStateOf(0) }
     var folderSize by remember { mutableLongStateOf(0L) }
-    var autoSync by remember { mutableStateOf(Config.autoSync) }
-    var interval by remember { mutableIntStateOf(Config.interval) }
     var token by remember { mutableStateOf(Config.token) }
     var repo by remember { mutableStateOf(Config.repo) }
     var password by remember { mutableStateOf(Config.password) }
@@ -367,8 +396,6 @@ private fun App() {
     var showPassword by remember { mutableStateOf(false) }
     var explorer by remember { mutableStateOf(Config.explorer) }
     var autostart by remember { mutableStateOf(Config.autostart) }
-    var askImport by remember { mutableStateOf(false) }
-    var importEncrypted by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     var storage by remember { mutableStateOf(Config.storage) }
     var megaSession by remember { mutableStateOf(Mega.Session.decode(Config.megaSession)) }
@@ -406,33 +433,6 @@ private fun App() {
         }
     }
 
-    fun upload() = run {
-        val n = AppState.upload()
-        if (n == 0) s("github_up_to_date") else s("uploaded_n", n)
-    }
-
-    fun download(pass: String?, platforms: Set<String>) = run {
-        val n = AppState.download(pass, platforms)
-        if (n == 0) s("folder_up_to_date") else s("downloaded_n", n)
-    }
-
-    fun startImport() {
-        if (working) return
-        working = true
-        scope.launch {
-            val encrypted = try {
-                withContext(Dispatchers.IO) { AppState.isEncrypted() }
-            } catch (e: Exception) {
-                working = false
-                snackbar.showSnackbar(errorText(e))
-                return@launch
-            }
-            working = false
-            importEncrypted = encrypted
-            askImport = true
-        }
-    }
-
     fun chooseFolder() {
         val chooser = JFileChooser(folder.parentFile).apply {
             fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
@@ -443,6 +443,9 @@ private fun App() {
             folder = chooser.selectedFile
             Config.folder = chooser.selectedFile
             AutoSync.restart()
+            scope.launch(Dispatchers.IO) {
+                runCatching { SystemIntegration.registerCloudFiles(chooser.selectedFile, SyncEngine.PLATFORMS - AppState.platform) }
+            }
             if (explorer) {
                 scope.launch(Dispatchers.IO) { SystemIntegration.addToExplorer(chooser.selectedFile)?.let { AppState.add(it) } }
             }
@@ -479,13 +482,6 @@ private fun App() {
         CodeDialog(onDismiss = { askCode = false }, onConfirm = { c -> askCode = false; megaLogin(c) })
     }
 
-    if (askImport) {
-        ImportDialog(
-            own = AppState.platform, encrypted = importEncrypted,
-            onDismiss = { askImport = false },
-            onConfirm = { platforms, pass -> askImport = false; download(pass, platforms) },
-        )
-    }
 
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Column(
@@ -523,47 +519,15 @@ private fun App() {
                         Text(s("last_sync", lastSync), style = MaterialTheme.typography.bodySmall, color = on)
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text(s("folders_hint", AppState.platform), style = MaterialTheme.typography.bodySmall, color = on)
+                    Text(s("folders_hint_desktop", AppState.platform), style = MaterialTheme.typography.bodySmall, color = on)
+                    Text(s("tray_hint"), style = MaterialTheme.typography.bodySmall, color = on)
                     Row {
                         TextButton(onClick = { openFolder(folder) }) { Text(s("open_folder")) }
                         TextButton(onClick = { chooseFolder() }) { Text(s("change_folder")) }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    val enabled = configured && busy == null && !working
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        BigAction(s("export"), Icons.Outlined.CloudUpload, enabled, Modifier.weight(1f)) { upload() }
-                        BigAction(s("import_"), Icons.Outlined.CloudDownload, enabled, Modifier.weight(1f), tonal = true) { startImport() }
-                    }
                     if (!configured) {
                         Spacer(Modifier.height(10.dp))
                         Text(s("set_repo"), style = MaterialTheme.typography.bodySmall, color = on)
-                    }
-                }
-            }
-
-            // auto sync
-            Section(Icons.Outlined.Sync, s("auto_sync")) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(s("auto_title"), style = MaterialTheme.typography.bodyLarge)
-                        Text(s("auto_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(s("tray_hint"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Switch(checked = autoSync, enabled = configured, onCheckedChange = {
-                        autoSync = it
-                        Config.autoSync = it
-                        AutoSync.restart()
-                    })
-                }
-                AnimatedVisibility(visible = autoSync) {
-                    Column {
-                        Spacer(Modifier.height(12.dp))
-                        IntervalPicker(interval) { m ->
-                            interval = m
-                            Config.interval = m
-                            AutoSync.restart()
-                        }
                     }
                 }
             }
@@ -686,31 +650,6 @@ private fun App() {
 }
 
 @Composable
-private fun IntervalPicker(minutes: Int, onPick: (Int) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Card(
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-            modifier = Modifier.fillMaxWidth().clickable { open = true },
-        ) {
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(s("interval"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                    Text(intervalText(minutes), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSecondaryContainer)
-                }
-                Icon(Icons.Outlined.ExpandMore, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-            }
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            for (m in INTERVALS) {
-                DropdownMenuItem(text = { Text(intervalText(m)) }, onClick = { open = false; onPick(m) })
-            }
-        }
-    }
-}
-
-@Composable
 private fun SecretField(
     value: String, onChange: (String) -> Unit, label: String, icon: ImageVector,
     shown: Boolean, onToggle: () -> Unit, hint: String,
@@ -727,54 +666,6 @@ private fun SecretField(
         visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         supportingText = { Text(hint) },
-    )
-}
-
-@Composable
-private fun ImportDialog(own: String, encrypted: Boolean, onDismiss: () -> Unit, onConfirm: (Set<String>, String?) -> Unit) {
-    var chosen by remember { mutableStateOf(setOf(own)) }
-    var value by remember { mutableStateOf("") }
-    var shown by remember { mutableStateOf(false) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Outlined.CloudDownload, null) },
-        title = { Text(s("import_title")) },
-        text = {
-            Column {
-                Text(s("import_choose"))
-                Spacer(Modifier.height(8.dp))
-                for (p in SyncEngine.PLATFORMS) {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { chosen = if (p in chosen) chosen - p else chosen + p },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked = p in chosen, onCheckedChange = { chosen = if (it) chosen + p else chosen - p })
-                        Text(if (p == own) "$p (${s("import_own")})" else p)
-                    }
-                }
-                if (encrypted) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(s("encrypted_text"))
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = value, onValueChange = { value = it }, label = { Text(s("password")) }, singleLine = true,
-                        visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { shown = !shown }) {
-                                Icon(if (shown) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, s("show"))
-                            }
-                        },
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onConfirm(chosen, if (encrypted) value else null) },
-                enabled = chosen.isNotEmpty() && (!encrypted || value.isNotEmpty()),
-            ) { Text(s("import_")) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(s("cancel")) } },
     )
 }
 
@@ -798,21 +689,6 @@ private fun CodeDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
         confirmButton = { TextButton(onClick = { onConfirm(value) }, enabled = value.length == 6) { Text(s("mega_login")) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(s("cancel")) } },
     )
-}
-
-@Composable
-private fun BigAction(text: String, icon: ImageVector, enabled: Boolean, modifier: Modifier = Modifier, tonal: Boolean = false, onClick: () -> Unit) {
-    val content: @Composable () -> Unit = {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, null, Modifier.size(28.dp))
-            Spacer(Modifier.height(6.dp))
-            Text(text, style = MaterialTheme.typography.titleMedium)
-        }
-    }
-    val m = modifier.height(96.dp)
-    val shape = RoundedCornerShape(24.dp)
-    if (tonal) FilledTonalButton(onClick = onClick, enabled = enabled, modifier = m, shape = shape) { content() }
-    else Button(onClick = onClick, enabled = enabled, modifier = m, shape = shape) { content() }
 }
 
 @Composable
