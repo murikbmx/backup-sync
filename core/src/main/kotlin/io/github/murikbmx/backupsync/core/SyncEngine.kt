@@ -196,14 +196,28 @@ class SyncEngine(
         return rel
     }
 
-    fun isPlaceholder(file: File) = file.name.endsWith(PLACEHOLDER) && file.isFile && file.length() == 0L
+    /** A placeholder: "<name>.cloud" holding [PLACEHOLDER_TEXT] (or nothing, as the first versions wrote them) */
+    fun isPlaceholder(file: File): Boolean {
+        if (!file.name.endsWith(PLACEHOLDER) || !file.isFile) return false
+        val len = file.length()
+        return len == 0L || (len == PLACEHOLDER_BYTES.size.toLong() && file.readBytes().contentEquals(PLACEHOLDER_BYTES))
+    }
+
+    /**
+     * Writes a placeholder. Not empty: GNOME takes any empty file for an "empty document" whatever its name,
+     * and would open it in a text editor instead of the app; the text also explains it if that happens.
+     */
+    private fun writePlaceholder(ph: File) {
+        ph.parentFile?.mkdirs()
+        ph.writeBytes(PLACEHOLDER_BYTES)
+    }
 
     private fun reportOnce(path: String, text: String) {
         if (reported.add(path)) log(text)
     }
 
     /**
-     * Shows what is only in the storage: a 0-byte "<name>.cloud" for every such file, of the other systems
+     * Shows what is only in the storage: a small "<name>.cloud" for every such file, of the other systems
      * and of the own subfolder; removes placeholders of files gone from the storage; updates downloaded files
      * of the other systems that changed there (the own ones are uploaded from here instead).
      * A file that fails (a name this system does not allow, a download error) is skipped, not the rest.
@@ -238,9 +252,8 @@ class SyncEngine(
                     }
                     fetch(storage, cf, key, real, state)
                     n++
-                } else if (!ph.exists()) {
-                    ph.parentFile?.mkdirs()
-                    if (!ph.createNewFile()) throw IOException(t("cant_write", ph.path))
+                } else if (!ph.exists() || (ph.isFile && ph.length() == 0L)) {
+                    writePlaceholder(ph)
                     n++
                 }
             } catch (e: WrongPasswordException) {
@@ -316,9 +329,7 @@ class SyncEngine(
             else local == cf.remote.sha
             if (!same) throw IOException(t("cloud_not_synced", path))
         }
-        val ph = placeholderOf(path)
-        ph.parentFile?.mkdirs()
-        ph.createNewFile()
+        writePlaceholder(placeholderOf(path))
         real.delete()
         log("☁ $path")
     }
@@ -353,8 +364,11 @@ class SyncEngine(
     }
 
     companion object {
-        /** Ending of a placeholder: a 0-byte file standing for a file of another system that is only in the storage */
+        /** Ending of a placeholder: a tiny file standing for a file that is only in the storage */
         const val PLACEHOLDER = ".cloud"
+        const val PLACEHOLDER_TEXT = "Backup Sync: this file is in the cloud. Open it to download it.\n" +
+            "Backup Sync: этот файл в облаке. Откройте его, чтобы скачать.\n"
+        private val PLACEHOLDER_BYTES = PLACEHOLDER_TEXT.toByteArray(Charsets.UTF_8)
         /** Paths that could not be shown, reported once each while the app runs (not on every check) */
         private val reported = HashSet<String>()
         private val RESERVED = setOf("CON", "PRN", "AUX", "NUL") + (1..9).flatMap { listOf("COM$it", "LPT$it") }
