@@ -16,6 +16,8 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import androidx.core.content.ContextCompat
+import io.github.murikbmx.backupsync.core.Mega
+import io.github.murikbmx.backupsync.core.MegaWatch
 import java.io.File
 
 /**
@@ -29,12 +31,15 @@ class SyncService : Service() {
     private val observers = ArrayList<FileObserver>()
 
     private val uploadTask = Runnable { upload() }
+    private var refreshEvery = GITHUB_REFRESH_MS
     private val refreshTask = object : Runnable {
         override fun run() {
             refresh()
-            handler.postDelayed(this, REFRESH_MS)
+            handler.postDelayed(this, refreshEvery)
         }
     }
+    private val quickRefresh = Runnable { refresh() }
+    private var watch: MegaWatch? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -50,6 +55,16 @@ class SyncService : Service() {
             startForeground(NOTIFICATION_ID, n)
         }
         handler.post { watch() }
+        // MEGA tells about changes at once; GitHub is asked every minute (unchanged answers cost nothing)
+        val prefs = Prefs(this)
+        val mega = if (prefs.storage == "mega") Mega.Session.decode(prefs.megaSession) else null
+        if (mega != null) {
+            refreshEvery = MEGA_REFRESH_MS
+            watch = MegaWatch(mega) {
+                handler.removeCallbacks(quickRefresh)
+                handler.postDelayed(quickRefresh, 1_500) // one check for a burst of changes
+            }.also { it.start() }
+        }
         schedule(0) // catch up with what changed while the service was not running
         handler.post(refreshTask)
     }
@@ -64,6 +79,8 @@ class SyncService : Service() {
     }
 
     override fun onDestroy() {
+        watch?.stop()
+        watch = null
         observers.forEach { it.stopWatching() }
         observers.clear()
         thread.quitSafely()
@@ -165,7 +182,8 @@ class SyncService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val DEBOUNCE_MS = 2_000L
         private const val RETRY_MS = 60_000L
-        private const val REFRESH_MS = 2 * 60_000L
+        private const val GITHUB_REFRESH_MS = 60_000L
+        private const val MEGA_REFRESH_MS = 10 * 60_000L
         private const val ACTION_REFRESH = "refresh"
 
         fun canRun(context: Context) = Prefs(context).configured && Sync.hasFilesAccess()

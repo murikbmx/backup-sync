@@ -91,6 +91,7 @@ import io.github.murikbmx.backupsync.core.GitHubStorage
 import io.github.murikbmx.backupsync.core.Mega
 import io.github.murikbmx.backupsync.core.MegaException
 import io.github.murikbmx.backupsync.core.MegaStorage
+import io.github.murikbmx.backupsync.core.MegaWatch
 import io.github.murikbmx.backupsync.core.Storage
 import io.github.murikbmx.backupsync.core.SyncEngine
 import io.github.murikbmx.backupsync.core.Texts
@@ -219,9 +220,17 @@ object AutoSync {
         refreshWanted = true
     }
 
+    private var watch: MegaWatch? = null
+
     fun restart() {
         job?.cancel()
         refreshWanted = true
+        // MEGA tells about changes at once; GitHub is asked every 20 s (unchanged answers cost nothing)
+        watch?.stop()
+        watch = null
+        val mega = if (Config.storage == "mega") Mega.Session.decode(Config.megaSession) else null
+        if (mega != null) watch = MegaWatch(mega) { refreshNow() }.also { it.start() }
+        val refreshEvery = if (mega != null) 5 * 60_000L else 20_000L
         job = scope.launch {
             var last = emptyMap<String, Pair<Long, Long>>()
             var pending = false
@@ -240,7 +249,7 @@ object AutoSync {
                     if (pending && now - changedAt >= QUIET_MS && now >= retryAt) {
                         if (upload()) pending = false else retryAt = now + RETRY_MS
                     }
-                    if (refreshWanted || now - refreshedAt >= REFRESH_MS) {
+                    if (refreshWanted || now - refreshedAt >= refreshEvery) {
                         refreshWanted = false
                         refreshedAt = now
                         refresh()
@@ -276,7 +285,6 @@ object AutoSync {
 
     private const val QUIET_MS = 2_000L
     private const val RETRY_MS = 60_000L
-    private const val REFRESH_MS = 60_000L
 }
 
 val INTERVALS = listOf(0, 15, 30, 60, 180, 360, 720, 1440)

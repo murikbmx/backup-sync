@@ -90,6 +90,64 @@ class Mega(private var session: Session? = null) {
         throw MegaException(-3, t("mega_error", -3))
     }
 
+    // -------------------- changes --------------------
+
+    /** Where the stream of changes of the account starts now (a full listing gives it) */
+    fun sequence(): String {
+        requireSession()
+        val res = api(JSONObject().put("a", "f").put("c", 1).put("r", 1)) as JSONObject
+        return res.getString("sn")
+    }
+
+    /**
+     * Blocks until something changes in the account after [sn] (a file added, replaced, moved, deleted),
+     * then returns where the stream continues. The server holds the request open until there is news.
+     */
+    fun waitForChange(sn: String): String {
+        val sid = requireSession().sid
+        var current = sn
+        var delay = 1_000L
+        while (true) {
+            val text = request("https://g.api.mega.co.nz/sc?sn=$current&sid=$sid", post = true, readTimeout = 60_000)
+            if (!text.startsWith("{")) {
+                val code = text.toIntOrNull() ?: -3
+                if (code == -3) { Thread.sleep(delay); delay = minOf(delay * 2, 60_000); continue }
+                throw error(code)
+            }
+            delay = 1_000L
+            val o = JSONObject(text)
+            val wait = o.optString("w")
+            if (wait.isNotEmpty()) {
+                // nothing yet: this address answers as soon as there is something (or after a few minutes)
+                runCatching { request(https(wait), post = false, readTimeout = 6 * 60_000) }
+                continue
+            }
+            val next = o.optString("sn", current)
+            val packets = o.optJSONArray("a")
+            if (packets != null && packets.length() > 0) return next
+            current = next
+        }
+    }
+
+    private fun request(url: String, post: Boolean, readTimeout: Int): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = if (post) "POST" else "GET"
+            conn.connectTimeout = 20_000
+            conn.readTimeout = readTimeout
+            if (post) {
+                conn.doOutput = true
+                conn.outputStream.use { it.write(ByteArray(0)) }
+            }
+            val code = conn.responseCode
+            if (code >= 500) return "-3"
+            if (code >= 400) throw MegaException(code, t("mega_error", code))
+            return conn.inputStream.use { it.readBytes().decodeToString() }.trim()
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun error(code: Int) = MegaException(
         code, when (code) {
             -9 -> t("mega_wrong_login")

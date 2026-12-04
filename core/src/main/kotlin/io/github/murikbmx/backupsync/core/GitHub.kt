@@ -20,7 +20,11 @@ class GitHub(private val token: String, val repo: String) {
     class Entry(val path: String, val sha: String?)
 
     private fun api(method: String, path: String, body: JSONObject? = null): JSONObject {
-        val conn = URL("https://api.github.com/repos/$repo$path").openConnection() as HttpURLConnection
+        val url = "https://api.github.com/repos/$repo$path"
+        val conn = URL(url).openConnection() as HttpURLConnection
+        // frequent checks: an unchanged answer comes back as 304, which GitHub does not count against the limit
+        val cacheable = method == "GET" && !path.startsWith("/git/blobs/") // not file contents: they can be big
+        val cached = if (cacheable) synchronized(cache) { cache[url] } else null
         try {
             conn.requestMethod = method
             conn.connectTimeout = 20_000
@@ -28,12 +32,14 @@ class GitHub(private val token: String, val repo: String) {
             conn.setRequestProperty("Authorization", "Bearer $token")
             conn.setRequestProperty("Accept", "application/vnd.github+json")
             conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            cached?.let { conn.setRequestProperty("If-None-Match", it.first) }
             if (body != null) {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.outputStream.use { it.write(body.toString().toByteArray()) }
             }
             val code = conn.responseCode
+            if (code == 304 && cached != null) return JSONObject(cached.second)
             val text = (if (code < 400) conn.inputStream else conn.errorStream)?.use { it.readBytes().decodeToString() } ?: ""
             if (code >= 400) {
                 val msg = runCatching { JSONObject(text).optString("message") }.getOrNull().orEmpty()
@@ -47,6 +53,7 @@ class GitHub(private val token: String, val repo: String) {
                     }
                 )
             }
+            if (cacheable) conn.getHeaderField("ETag")?.let { tag -> synchronized(cache) { cache[url] = tag to text } }
             return if (text.isBlank()) JSONObject() else JSONObject(text)
         } finally {
             conn.disconnect()
@@ -99,6 +106,11 @@ class GitHub(private val token: String, val repo: String) {
     }
 
     companion object {
+        /** Last answers to GET requests with their ETag, for If-None-Match; the newest few are kept */
+        private val cache = object : LinkedHashMap<String, Pair<String, String>>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, String>>?) = size > 24
+        }
+
         /** the hash git gives a file: sha1("blob <size>\0" + content) */
         fun blobSha(bytes: ByteArray): String {
             val md = MessageDigest.getInstance("SHA-1")
