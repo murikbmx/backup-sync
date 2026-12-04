@@ -124,6 +124,8 @@ jobs:
     env:
       BUILD_NUMBER: ${{ github.run_number }}
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -132,8 +134,8 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
         run: |
           ls -la dist
-          gh release create "v1.0.${BUILD_NUMBER}" dist/* --title "Backup Sync 1.0.${BUILD_NUMBER}" \
-            --notes "Android: .apk · Linux: .deb / .rpm · Windows: .msi. Build ${GITHUB_SHA::7}" --latest
+          V="1.0.${BUILD_NUMBER}"
+          sed -e "s/__VER__/$V/g" -e "s/__SHA__/${GITHUB_SHA::7}/" .github/release-notes.md >notes.md
+          gh release create "v$V" dist/* --title "Backup Sync $V" --notes-file notes.md --latest
