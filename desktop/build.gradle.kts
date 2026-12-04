@@ -20,6 +20,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
     // Windows: RegisterApplicationRestart, so that the installer of a new version starts the app again
     implementation("net.java.dev.jna:jna:5.15.0")
+    // Windows: DPAPI (CryptProtectData) for the token, the password and the MEGA session
+    implementation("net.java.dev.jna:jna-platform:5.15.0")
 }
 
 // the texts of the Android app (values/ English, values-ru/ Russian) are read by the desktop app too

@@ -26,6 +26,46 @@ class SyncEngine(
      */
     var placeholders = true
 
+    /**
+     * Progress of a big file going up or down: what ("↑ Linux/film.mkv"), bytes done, bytes in all.
+     * Called a few times a second at most, and once more when it is done (done == total).
+     */
+    var progress: ((what: String, done: Long, total: Long) -> Unit)? = null
+
+    /** Counts the bytes going through [input] for [progress] (files of 8 MB and more) */
+    private fun counted(input: InputStream, what: String, total: Long): InputStream {
+        val p = progress ?: return input
+        if (total < PROGRESS_MIN) return input
+        return object : java.io.FilterInputStream(input) {
+            var done = 0L
+            var shown = 0L
+            fun add(n: Int) {
+                if (n <= 0) return
+                done += n
+                val now = System.currentTimeMillis()
+                if (now - shown >= 300 || done >= total) { shown = now; p(what, minOf(done, total), total) }
+            }
+            override fun read(): Int = super.read().also { if (it >= 0) add(1) }
+            override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { add(it) }
+        }
+    }
+
+    private fun counted(out: java.io.OutputStream, what: String, total: Long): java.io.OutputStream {
+        val p = progress ?: return out
+        if (total < PROGRESS_MIN) return out
+        return object : java.io.FilterOutputStream(out) {
+            var done = 0L
+            var shown = 0L
+            fun add(n: Int) {
+                done += n
+                val now = System.currentTimeMillis()
+                if (now - shown >= 300 || done >= total) { shown = now; p(what, minOf(done, total), total) }
+            }
+            override fun write(b: Int) { out.write(b); add(1) }
+            override fun write(b: ByteArray, off: Int, len: Int) { out.write(b, off, len); add(len) }
+        }
+    }
+
     /** The subfolder this device uploads */
     val dir: File get() = File(root, platform)
 
@@ -114,7 +154,7 @@ class SyncEngine(
                 if (tooBig(storage, path, file.length())) continue
                 log("↑ $path")
                 val size = file.length()
-                state.put(path, plain, batch.put(path, size, exactly(file, size)), path)
+                state.put(path, plain, batch.put(path, size, counted(exactly(file, size), "↑ $path", size)), path)
                 n++
             }
             legacy(remote, local.keys).forEach(batch::delete)
@@ -141,7 +181,7 @@ class SyncEngine(
             val size = file.length()
             if (tooBig(storage, path, Crypto.encryptedSize(size))) continue
             log("↑ $path 🔒")
-            val storedSha = batch.put(remotePath, Crypto.encryptedSize(size), Crypto.Encrypting(exactly(file, size), size, key.spec))
+            val storedSha = batch.put(remotePath, Crypto.encryptedSize(size), Crypto.Encrypting(counted(exactly(file, size), "↑ $path", size), size, key.spec))
             state.put(path, plain, storedSha, remotePath)
             n++
         }
@@ -297,12 +337,15 @@ class SyncEngine(
                 if (real.isFile) {
                     if (ph.isFile) ph.delete()
                     if (cf.platform == platform) continue // the device has it: uploads keep the storage up to date
-                    val changed = if (cf.encrypted) state.remote(path) != cf.remote.sha else sha(real) != cf.remote.sha
+                    // changed in the storage since it was downloaded (an edit made here alone is left alone)
+                    val known = state.remote(path)
+                    val changed = if (cf.encrypted || known != null) known != cf.remote.sha else sha(real) != cf.remote.sha
                     if (!changed) continue
                     if (cf.encrypted) {
                         if (password.isEmpty()) continue
                         key = key ?: Crypto.key(password, storage.readBytes(remote[Crypto.META_FILE]!!).decodeToString())
                     }
+                    keepIfEdited(real, path, state)
                     fetch(storage, cf, key, real, state)
                     n++
                 } else if (placeholders && (!ph.exists() || (ph.isFile && ph.length() == 0L))) {
@@ -338,6 +381,22 @@ class SyncEngine(
             if (seg.substringBefore('.').uppercase() in RESERVED) return seg.substringBefore('.')
         }
         return null
+    }
+
+    /**
+     * A downloaded file of another system, edited here since: before the new version from the storage replaces it,
+     * the edited one is kept beside it as "<name> (edited here <date>).<ext>", so nothing typed here is lost
+     */
+    private fun keepIfEdited(real: File, path: String, state: State) {
+        val known = state.plain(path) ?: return // downloaded by the first versions: unknown, left as it was
+        if (sha(real) == known) return
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH-mm", java.util.Locale.ROOT).format(java.util.Date(real.lastModified()))
+        val base = real.name.substringBeforeLast('.')
+        val ext = real.name.substringAfterLast('.', "").let { if (it.isEmpty() || real.name.startsWith(".") && base.isEmpty()) "" else ".$it" }
+        var copy = File(real.parentFile, "$base (${t("edited_here")} $stamp)$ext")
+        var i = 2
+        while (copy.exists()) copy = File(real.parentFile, "$base (${t("edited_here")} $stamp, $i)$ext").also { i++ }
+        if (real.renameTo(copy)) log(t("kept_edited", path, copy.name))
     }
 
     private fun fetch(storage: Storage, cf: CloudFile, key: Crypto.Key?, target: File, state: State) {
@@ -629,8 +688,9 @@ class SyncEngine(
         val tmp = File(file.path + ".part")
         try {
             tmp.outputStream().buffered(256 * 1024).use { out ->
-                if (key != null) Crypto.Decrypting(out, key.spec).use { storage.read(stored, it) }
-                else storage.read(stored, out)
+                val what = "↓ " + (cloudPath(file) ?: file.name)
+                if (key != null) Crypto.Decrypting(out, key.spec).use { storage.read(stored, counted(it, what, stored.size)) }
+                else storage.read(stored, counted(out, what, stored.size))
             }
         } catch (e: Throwable) {
             tmp.delete()
@@ -645,6 +705,7 @@ class SyncEngine(
     companion object {
         /** Ending of a placeholder: a tiny file standing for a file that is only in the storage */
         const val PLACEHOLDER = ".cloud"
+        private const val PROGRESS_MIN = 8L * 1024 * 1024
         /** The marker that stands for an empty folder in the storage */
         const val KEEP = ".backupsync-folder"
         private val EMPTY_SHA = GitHub.blobSha(ByteArray(0))

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -111,6 +112,8 @@ private fun CloudScreen(onClose: () -> Unit) {
     var renaming by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
     var newFolder by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
 
     LaunchedEffect(reloads) {
         loading = true
@@ -136,7 +139,7 @@ private fun CloudScreen(onClose: () -> Unit) {
     }
 
     fun up() { folder = folder.substringBeforeLast('/', "") }
-    BackHandler(enabled = folder.isNotEmpty()) { up() }
+    BackHandler(enabled = folder.isNotEmpty() || searching) { if (searching) { searching = false; query = "" } else up() }
     // the list follows the storage: again whenever the screen comes back (after opening a file, say)
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) { reload() }
 
@@ -154,7 +157,11 @@ private fun CloudScreen(onClose: () -> Unit) {
 
     val idx = index
     val prefix = if (folder.isEmpty()) "" else "$folder/"
-    val entries: List<Entry> = if (idx == null) emptyList() else {
+    val q = query.trim()
+    val entries: List<Entry> = if (idx == null) emptyList() else if (searching && q.isNotEmpty()) {
+        // names that have it, anywhere in the cloud
+        idx.files.keys.filter { it.substringAfterLast('/').contains(q, ignoreCase = true) }.sortedBy { it.lowercase() }.map { Entry(it, false) }
+    } else {
         val subfolders = idx.folders.filter { it.startsWith(prefix) && it != folder && '/' !in it.removePrefix(prefix) }
             .sortedWith(if (folder.isEmpty()) compareBy { SyncEngine.PLATFORMS.indexOf(it) } else compareBy { it.lowercase() })
         val files = idx.files.keys.filter { it.startsWith(prefix) && '/' !in it.removePrefix(prefix) }.sortedBy { it.lowercase() }
@@ -179,6 +186,7 @@ private fun CloudScreen(onClose: () -> Unit) {
                         }
                     },
                     actions = {
+                        IconButton(onClick = { searching = !searching; query = "" }) { Icon(Icons.Outlined.Search, str(R.string.cloud_search)) }
                         if (folder.isNotEmpty()) {
                             IconButton(onClick = { newFolder = true }, enabled = !working) { Icon(Icons.Outlined.CreateNewFolder, str(R.string.cloud_new_folder)) }
                         }
@@ -187,7 +195,16 @@ private fun CloudScreen(onClose: () -> Unit) {
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            if (searching) {
+                OutlinedTextField(
+                    query, { query = it }, singleLine = true,
+                    placeholder = { Text(str(R.string.cloud_search)) },
+                    leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
             if (loading || working) LinearProgressIndicator(Modifier.fillMaxWidth())
+            SyncLog.busy.value?.let { if (working) Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
             message?.let {
                 Text(
                     it, style = MaterialTheme.typography.bodyMedium,
@@ -224,7 +241,8 @@ private fun CloudScreen(onClose: () -> Unit) {
                                 Text(str(R.string.cloud_folder_files, idx?.files?.keys?.count { it.startsWith("${e.path}/") } ?: 0))
                             } else {
                                 val f = idx?.files?.get(e.path)
-                                Text(cloudSizeText(f?.size ?: -1) + " · " + str(if (local) R.string.cloud_on_phone else R.string.cloud_only))
+                                val where = if (searching && q.isNotEmpty()) e.path.substringBeforeLast('/') + " · " else ""
+                                Text(where + cloudSizeText(f?.size ?: -1) + " · " + str(if (local) R.string.cloud_on_phone else R.string.cloud_only))
                             }
                         },
                         trailingContent = {
@@ -340,7 +358,10 @@ private fun FolderDialog(path: String, idx: SyncEngine.CloudIndex?, onClose: (ch
                     Spacer(Modifier.height(12.dp))
                     Text(it, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
                 }
-                if (working) { Spacer(Modifier.height(16.dp)); LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (working) {
+                    Spacer(Modifier.height(16.dp)); LinearProgressIndicator(Modifier.fillMaxWidth())
+                    SyncLog.busy.value?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
                 Spacer(Modifier.height(16.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     FolderAction(Icons.Outlined.CloudDownload, str(R.string.folder_download), !working && local < files.size) {

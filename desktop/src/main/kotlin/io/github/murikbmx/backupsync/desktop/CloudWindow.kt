@@ -195,6 +195,7 @@ private fun CloudFilePane(path: String, startAction: String, onClose: () -> Unit
         if (working) {
             Spacer(Modifier.height(16.dp))
             LinearProgressIndicator(Modifier.fillMaxWidth())
+            AppState.busy.value?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
         Spacer(Modifier.height(20.dp))
 
@@ -312,6 +313,7 @@ private fun FolderPane(path: String, startAction: String, onClose: () -> Unit) {
         if (working) {
             Spacer(Modifier.height(16.dp))
             LinearProgressIndicator(Modifier.fillMaxWidth())
+            AppState.busy.value?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
         Spacer(Modifier.height(20.dp))
 

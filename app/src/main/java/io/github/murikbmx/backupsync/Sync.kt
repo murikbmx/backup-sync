@@ -24,15 +24,28 @@ import java.util.Locale
 
 class Prefs(context: Context) {
     private val p = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    /** A sealed value (see [Secrets]); one stored plain by an older version is sealed on first read */
+    private fun secret(key: String): String {
+        val raw = p.getString(key, "") ?: ""
+        if (raw.startsWith(Secrets.PREFIX)) return Secrets.open(raw) ?: ""
+        if (raw.isNotEmpty()) runCatching { p.edit().putString(key, Secrets.seal(raw)).apply() }
+        return raw
+    }
+
+    private fun setSecret(key: String, value: String) {
+        val stored = if (value.isEmpty()) "" else runCatching { Secrets.seal(value) }.getOrDefault(value)
+        p.edit().putString(key, stored).apply()
+    }
+
     var token: String
-        get() = p.getString("token", "") ?: ""
-        set(v) = p.edit().putString("token", v.trim()).apply()
+        get() = secret("token")
+        set(v) = setSecret("token", v.trim())
     var repo: String
         get() = p.getString("repo", "") ?: ""
         set(v) = p.edit().putString("repo", v.trim().removePrefix("https://github.com/").trim('/')).apply()
     var password: String
-        get() = p.getString("password", "") ?: ""
-        set(v) = p.edit().putString("password", v).apply()
+        get() = secret("password")
+        set(v) = setSecret("password", v)
     var lastSync: String
         get() = p.getString("last", "") ?: ""
         set(v) = p.edit().putString("last", v).apply()
@@ -43,8 +56,8 @@ class Prefs(context: Context) {
         set(v) = p.edit().putString("storage", v).apply()
     /** MEGA session (sid + master key), not the password */
     var megaSession: String
-        get() = p.getString("mega", "") ?: ""
-        set(v) = p.edit().putString("mega", v).apply()
+        get() = secret("mega")
+        set(v) = setSecret("mega", v)
 
     val configured
         get() = if (storage == "mega") Mega.Session.decode(megaSession) != null
@@ -84,7 +97,10 @@ object Sync {
 
     /** No placeholders on the phone: what is only in the storage is shown on the Cloud screen of the app */
     private fun engine(context: Context? = null) =
-        SyncEngine(dir, PLATFORM, context?.filesDir ?: File(dir, ".state")) { SyncLog.add(it) }.apply { placeholders = false }
+        SyncEngine(dir, PLATFORM, context?.filesDir ?: File(dir, ".state")) { SyncLog.add(it) }.apply {
+            placeholders = false
+            progress = { what, done, total -> SyncLog.setBusy(if (done >= total) null else "$what  ${done * 100 / total}%") }
+        }
 
     fun prepareFolder() {
         dir.mkdirs()

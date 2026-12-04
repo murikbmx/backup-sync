@@ -245,4 +245,30 @@ class CoreTest {
             assertFailsWith<java.io.IOException> { linux.createFolder(storage, "Windows/New", "test") }
         }
     }
+
+    @Test
+    fun editedCopyIsKept() {
+        val storage = MemoryStorage()
+        val linux = SyncEngine(tempDir(), "Linux", tempDir()) {}
+        linux.prepare()
+        File(linux.dir, "notes.txt").writeText("v1")
+        linux.upload(storage, "", "test")
+        val winRoot = tempDir()
+        val windows = SyncEngine(winRoot, "Windows", tempDir()) {}
+        windows.prepare()
+        windows.refresh(storage, "")
+        val copy = windows.fetch(storage, "", "Linux/notes.txt")
+        copy.writeText("edited on windows")
+        copy.setLastModified(System.currentTimeMillis() + 5000)
+        windows.refresh(storage, "")
+        assertEquals("edited on windows", copy.readText(), "an edit alone is left alone")
+        File(linux.dir, "notes.txt").writeText("v2")
+        File(linux.dir, "notes.txt").setLastModified(System.currentTimeMillis() + 9000)
+        linux.upload(storage, "", "test")
+        windows.refresh(storage, "")
+        assertEquals("v2", copy.readText())
+        val kept = File(winRoot, "Linux").listFiles()!!.filter { it.name.startsWith("notes (") }
+        assertEquals(1, kept.size)
+        assertEquals("edited on windows", kept[0].readText())
+    }
 }

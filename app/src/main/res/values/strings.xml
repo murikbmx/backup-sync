@@ -142,6 +142,9 @@
     <string name="cloud_delete_many">Delete %d items?</string>
     <string name="cloud_exists">%s already exists</string>
     <string name="cloud_move_inside">A folder cannot go into itself</string>
+    <string name="edited_here">edited here</string>
+    <string name="kept_edited">⚠ %1$s changed in the cloud and here: your version is kept as %2$s</string>
+    <string name="cloud_search">Search</string>
     <string name="cloud_state_local">From %1$s · %2$s · downloaded</string>
     <string name="cloud_state_cloud">From %1$s · %2$s · in the cloud, takes no space</string>
     <string name="cloud_info_path">Path: %s</string>

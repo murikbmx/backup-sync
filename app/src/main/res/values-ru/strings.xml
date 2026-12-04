@@ -145,6 +145,9 @@
     <string name="cloud_delete_many">Удалить выбранное (%d)?</string>
     <string name="cloud_exists">%s уже есть</string>
     <string name="cloud_move_inside">Папку нельзя переместить в неё саму</string>
+    <string name="edited_here">изменён здесь</string>
+    <string name="kept_edited">⚠ %1$s изменился и в облаке, и здесь: твоя версия сохранена как %2$s</string>
+    <string name="cloud_search">Поиск</string>
     <string name="cloud_state_local">С %1$s · %2$s · скачан</string>
     <string name="cloud_state_cloud">С %1$s · %2$s · в облаке, место не занимает</string>
     <string name="cloud_info_path">Путь: %s</string>

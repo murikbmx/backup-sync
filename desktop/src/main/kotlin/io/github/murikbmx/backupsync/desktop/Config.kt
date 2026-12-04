@@ -18,6 +18,38 @@ object Config {
     private val props = Properties().apply { runCatching { file.inputStream().use { load(it) } } }
 
     private fun get(key: String, def: String) = props.getProperty(key, def)
+
+    private val windows = System.getProperty("os.name").startsWith("Windows")
+    private const val DPAPI = "dpapi:"
+    private val secrets = HashMap<String, String>()
+
+    /**
+     * The token, the password and the MEGA session. Windows: sealed with DPAPI, so only this Windows user can read
+     * them (values of older versions are sealed on first read). Linux: as they are, in a file only the user can read
+     * (a keyring can still be locked when the app starts with the system).
+     */
+    private fun getSecret(key: String): String = synchronized(secrets) {
+        secrets[key]?.let { return it }
+        val raw = get(key, "")
+        val plain = if (raw.startsWith(DPAPI)) {
+            runCatching {
+                String(com.sun.jna.platform.win32.Crypt32Util.cryptUnprotectData(java.util.Base64.getDecoder().decode(raw.removePrefix(DPAPI))), Charsets.UTF_8)
+            }.getOrElse { return "" }
+        } else raw
+        if (windows && raw.isNotEmpty() && !raw.startsWith(DPAPI)) setSecret(key, plain)
+        secrets[key] = plain
+        plain
+    }
+
+    private fun setSecret(key: String, value: String) = synchronized(secrets) {
+        secrets[key] = value
+        val stored = if (windows && value.isNotEmpty()) {
+            runCatching {
+                DPAPI + java.util.Base64.getEncoder().encodeToString(com.sun.jna.platform.win32.Crypt32Util.cryptProtectData(value.toByteArray(Charsets.UTF_8)))
+            }.getOrDefault(value)
+        } else value
+        set(key, stored)
+    }
     private fun set(key: String, value: String) {
         props.setProperty(key, value)
         dir.mkdirs()
@@ -31,14 +63,14 @@ object Config {
     }
 
     var token: String
-        get() = get("token", "")
-        set(v) = set("token", v.trim())
+        get() = getSecret("token")
+        set(v) = setSecret("token", v.trim())
     var repo: String
         get() = get("repo", "")
         set(v) = set("repo", v.trim().removePrefix("https://github.com/").trim('/'))
     var password: String
-        get() = get("password", "")
-        set(v) = set("password", v)
+        get() = getSecret("password")
+        set(v) = setSecret("password", v)
     var folder: File
         get() = File(get("folder", File(System.getProperty("user.home"), "BackupSync").path))
         set(v) = set("folder", v.path)
@@ -71,8 +103,8 @@ object Config {
         set(v) = set("storage", v)
     /** MEGA session (sid + master key), not the password */
     var megaSession: String
-        get() = get("mega", "")
-        set(v) = set("mega", v)
+        get() = getSecret("mega")
+        set(v) = setSecret("mega", v)
 
     val configured
         get() = if (storage == "mega") io.github.murikbmx.backupsync.core.Mega.Session.decode(megaSession) != null

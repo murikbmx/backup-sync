@@ -129,7 +129,10 @@ object AppState {
     /** The subfolder this computer uploads: Windows or Linux */
     val platform = if (System.getProperty("os.name").startsWith("Windows")) "Windows" else "Linux"
 
-    private fun engine() = SyncEngine(folder.value, platform, Config.dir) { add(it) }
+    private fun engine() = SyncEngine(folder.value, platform, Config.dir) { add(it) }.apply {
+        // a big file: its percentage in the status line
+        progress = { what, done, total -> busy.value = if (done >= total) null else "$what  ${done * 100 / total}%" }
+    }
 
     fun prepare() = engine().prepare()
     private fun storage(): Storage {

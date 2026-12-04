@@ -232,6 +232,7 @@ internal fun CloudFileDialog(path: String, onClose: () -> Unit) {
                 if (working) {
                     Spacer(Modifier.height(16.dp))
                     LinearProgressIndicator(Modifier.fillMaxWidth())
+                    SyncLog.busy.value?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
                 Spacer(Modifier.height(16.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
