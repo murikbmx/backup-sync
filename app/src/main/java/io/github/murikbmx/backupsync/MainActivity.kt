@@ -269,7 +269,22 @@ private fun App() {
 
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
-        topBar = { LargeTopAppBar(title = { Text("Backup Sync") }, scrollBehavior = scroll) },
+        topBar = {
+            // the installed version beside the name, to see at a glance which one this is
+            val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() }
+            LargeTopAppBar(
+                title = {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text("Backup Sync")
+                        if (version != null) Text(
+                            version, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 8.dp, bottom = 4.dp),
+                        )
+                    }
+                },
+                scrollBehavior = scroll,
+            )
+        },
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         LazyColumn(

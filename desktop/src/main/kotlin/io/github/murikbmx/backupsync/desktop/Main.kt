@@ -449,7 +449,7 @@ fun main(args: Array<String>) {
         val icon = painterResource("icon.png")
         Tray(
             icon = icon,
-            tooltip = "Backup Sync",
+            tooltip = "Backup Sync" + (AppState.version?.let { " $it" } ?: ""),
             onAction = { visible = true },
             menu = {
                 Item(s("tray_open"), onClick = { visible = true })
@@ -463,7 +463,7 @@ fun main(args: Array<String>) {
                 if (tray) visible = false else windowState.isMinimized = true
             },
             visible = visible,
-            title = "Backup Sync",
+            title = "Backup Sync" + (AppState.version?.let { " $it" } ?: ""),
             icon = icon,
             state = windowState,
         ) {
@@ -585,7 +585,13 @@ private fun App() {
             Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Backup Sync", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+            Row(Modifier.padding(start = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
+                Text("Backup Sync", style = MaterialTheme.typography.headlineLarge)
+                // the installed version, to see at a glance which one this is
+                AppState.version?.let {
+                    Text(it, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 10.dp, bottom = 6.dp))
+                }
+            }
 
             AppState.update.value?.let { r ->
                 Card(
