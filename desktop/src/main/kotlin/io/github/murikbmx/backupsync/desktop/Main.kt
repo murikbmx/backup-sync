@@ -331,6 +331,9 @@ fun colors(dark: Boolean): ColorScheme = if (dark) {
     )
 }
 
+/** Whether the main window is on screen: a restart after an update keeps it so */
+@Volatile var windowShown = false
+
 /** False on GNOME without the AppIndicator extension: no tray icon, no tray menu */
 val hasTray: Boolean by lazy { runCatching { java.awt.SystemTray.isSupported() }.getOrDefault(false) }
 
@@ -339,6 +342,7 @@ fun main(args: Array<String>) {
     // a placeholder opened in Explorer or the file manager, or an action from its right-click menu
     if (CloudWindow.handle(args)) return
     AutoSync.restart()
+    SystemIntegration.restartAfterUpdate { windowShown }
     Thread {
         runCatching { SystemIntegration.registerCloudFiles(Config.folder, SyncEngine.PLATFORMS) }
     }.start()
@@ -364,6 +368,7 @@ fun main(args: Array<String>) {
         var visible by remember { mutableStateOf(!minimized || !tray) }
         val windowState = rememberWindowState(size = DpSize(560.dp, 860.dp))
         LaunchedEffect(Unit) { if (minimized && !tray) windowState.isMinimized = true }
+        windowShown = visible && !windowState.isMinimized
         val trayScope = rememberCoroutineScope()
         val icon = painterResource("icon.png")
         Tray(

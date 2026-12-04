@@ -202,6 +202,41 @@ object SystemIntegration {
         }
     }
 
+    // -------------------- restart after an update --------------------
+
+    /** The jar files of the running app, with their size and time, as they were at start */
+    private fun appFiles(): Map<String, Pair<Long, Long>> =
+        System.getProperty("java.class.path").orEmpty().split(File.pathSeparatorChar)
+            .filter { it.endsWith(".jar") }
+            .associateWith { File(it).let { f -> f.length() to f.lastModified() } }
+
+    /**
+     * Installing a new version over the running one replaces its files, but the running copy keeps the old
+     * code. This notices the new files and starts the new version (in the tray), then the old one quits.
+     */
+    fun restartAfterUpdate(visible: () -> Boolean) {
+        val exe = launcher ?: return
+        val start = appFiles()
+        if (start.isEmpty()) return
+        Thread({
+            while (true) {
+                Thread.sleep(30_000)
+                if (appFiles() == start) continue
+                // let the installer finish: wait until the files stay the same for 10 s
+                var last = appFiles()
+                while (true) {
+                    Thread.sleep(10_000)
+                    val now = appFiles()
+                    if (now == last && now.keys.all { File(it).isFile }) break
+                    last = now
+                }
+                val args = if (visible()) listOf(exe) else listOf(exe, "--minimized")
+                if (runCatching { ProcessBuilder(args).start() }.isSuccess) kotlin.system.exitProcess(0)
+                return@Thread
+            }
+        }, "update-watch").apply { isDaemon = true }.start()
+    }
+
     // -------------------- autostart --------------------
 
     private const val RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
