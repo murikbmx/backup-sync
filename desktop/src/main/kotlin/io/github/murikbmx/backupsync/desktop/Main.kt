@@ -306,7 +306,7 @@ object AppState {
             ProcessBuilder("msiexec", "/i", file.absolutePath).redirectOutput(discard).redirectError(discard).start()
             return s("update_started", r.version)
         }
-        val cmd = if (apt) listOf("pkexec", "apt-get", "install", "-y", file.absolutePath)
+        val cmd = if (File("/usr/bin/apt-get").exists()) listOf("pkexec", "apt-get", "install", "-y", file.absolutePath)
         else listOf("pkexec", "rpm", "-U", file.absolutePath)
         val ok = runCatching { ProcessBuilder(cmd).redirectOutput(discard).redirectError(discard).start().waitFor() == 0 }.getOrDefault(false)
         if (!ok) {
