@@ -1,6 +1,6 @@
 package io.github.murikbmx.backupsync.core
 
-import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -8,7 +8,9 @@ import java.net.URL
 
 /** New versions of the app, from the releases of its GitHub repo (public: no token needed) */
 object Updates {
-    private const val LATEST = "https://api.github.com/repos/murikbmx/backup-sync/releases/latest"
+    // the newest releases: a release carries only the systems whose code changed, so the newest one for
+    // this system may be a few releases back
+    private const val RELEASES = "https://api.github.com/repos/murikbmx/backup-sync/releases?per_page=30"
 
     /** A release: its version ("1.0.25") and its files, by name, with their download address */
     class Release(val version: String, val files: Map<String, String>) {
@@ -16,21 +18,28 @@ object Updates {
         fun file(ending: String): Pair<String, String>? = files.entries.firstOrNull { it.key.endsWith(ending) }?.toPair()
     }
 
-    /** The newest release, or null if it cannot be read now (no network, say) */
-    fun latest(): Release? = runCatching {
-        val conn = URL(LATEST).openConnection() as HttpURLConnection
+    /** The newest release with a file ending with [ending] (this system's installer), or null if it cannot be read now */
+    fun latest(ending: String): Release? = runCatching {
+        val conn = URL(RELEASES).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 15_000
             conn.readTimeout = 30_000
             conn.setRequestProperty("Accept", "application/vnd.github+json")
             if (conn.responseCode != 200) return null
-            val o = JSONObject(conn.inputStream.use { it.readBytes().decodeToString() })
-            val assets = o.getJSONArray("assets")
-            val files = (0 until assets.length()).associate { i ->
-                val a = assets.getJSONObject(i)
-                a.getString("name") to a.getString("browser_download_url")
-            }
-            Release(o.getString("tag_name").removePrefix("v"), files)
+            val list = JSONArray(conn.inputStream.use { it.readBytes().decodeToString() })
+            (0 until list.length()).asSequence()
+                .map { list.getJSONObject(it) }
+                .filter { !it.optBoolean("draft") && !it.optBoolean("prerelease") }
+                .map { o ->
+                    val assets = o.getJSONArray("assets")
+                    val files = (0 until assets.length()).associate { i ->
+                        val a = assets.getJSONObject(i)
+                        a.getString("name") to a.getString("browser_download_url")
+                    }
+                    Release(o.getString("tag_name").removePrefix("v"), files)
+                }
+                .filter { it.file(ending) != null }
+                .maxWithOrNull { a, b -> if (newer(a.version, b.version)) 1 else if (newer(b.version, a.version)) -1 else 0 }
         } finally {
             conn.disconnect()
         }

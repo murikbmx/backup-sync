@@ -171,7 +171,7 @@ private fun App() {
         if (current == null || checking) return
         checking = true
         scope.launch {
-            val r = withContext(Dispatchers.IO) { Updates.latest() }
+            val r = withContext(Dispatchers.IO) { Updates.latest(".apk") }
             checking = false
             if (r != null && Updates.newer(r.version, current)) update = r
             else if (tell) snackbar.showSnackbar(if (r == null) str(R.string.update_check_failed) else str(R.string.update_latest, current))

@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      all:
+        description: Build every system, changed or not
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -13,7 +18,52 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # a release carries only the systems whose code changed since their last release
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.pick.outputs.android }}
+      matrix: ${{ steps.pick.outputs.matrix }}
+      any: ${{ steps.pick.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Which systems changed
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALL: ${{ inputs.all }}
+        run: |
+          set -euo pipefail
+          common="core build.gradle.kts settings.gradle.kts gradle.properties"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" >releases.json
+          # changed since the newest release that has this system's file (no such release: changed)
+          changed() { # <file ending> <paths...>
+            local ending=$1; shift
+            [ "$ALL" = "true" ] && return 0
+            local tag
+            tag=$(jq -r --arg e "$ending" '[.[] | select(.draft | not) | select(any(.assets[]; .name | endswith($e)))][0].tag_name // empty' releases.json)
+            [ -z "$tag" ] && return 0
+            git rev-parse -q --verify "refs/tags/$tag" >/dev/null || return 0
+            [ -n "$(git diff --name-only "$tag" HEAD -- "$@")" ]
+          }
+          android=false; linux=false; windows=false
+          changed .apk app $common && android=true
+          changed -linux-amd64.deb desktop .github/scripts/deb-restart.sh $common && linux=true
+          changed -windows-x64.msi desktop $common && windows=true
+          inc=()
+          $linux && inc+=('{"os":"ubuntu-latest","tasks":":desktop:packageDeb :desktop:packageRpm"}')
+          $windows && inc+=('{"os":"windows-latest","tasks":":desktop:packageMsi"}')
+          matrix="{\"include\":[$(IFS=,; echo "${inc[*]-}")]}"
+          any=false; { $android || $linux || $windows; } && any=true
+          echo "android=$android linux=$linux windows=$windows"
+          { echo "android=$android"; echo "matrix=$matrix"; echo "any=$any"; } >>"$GITHUB_OUTPUT"
+
   android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     env:
       BUILD_NUMBER: ${{ github.run_number }}
@@ -68,14 +118,11 @@ jobs:
           path: ${{ env.APK }}
 
   desktop:
+    needs: changes
+    if: needs.changes.outputs.matrix != '{"include":[]}'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            tasks: ":desktop:packageDeb :desktop:packageRpm"
-          - os: windows-latest
-            tasks: ":desktop:packageMsi"
+      matrix: ${{ fromJson(needs.changes.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     env:
       BUILD_NUMBER: ${{ github.run_number }}
@@ -123,7 +170,9 @@ jobs:
           path: out/*
 
   release:
-    needs: [android, desktop]
+    needs: [changes, android, desktop]
+    # the systems that were not built are skipped, not failed
+    if: always() && needs.changes.outputs.any == 'true' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
     env:
       BUILD_NUMBER: ${{ github.run_number }}
@@ -142,4 +191,11 @@ jobs:
           ls -la dist
           V="1.0.${BUILD_NUMBER}"
           sed -e "s/__VER__/$V/g" -e "s/__SHA__/${GITHUB_SHA::7}/" .github/release-notes.md >notes.md
+          # only the lines about the files this release has
+          has() { ls dist | grep -q -- "$1"; }
+          has '\.apk$' || sed -i '/\.apk\|^- Android/d' notes.md
+          has '\.msi$' || sed -i '/\.msi\|^- Windows/d' notes.md
+          has '\.deb$' || sed -i '/\.deb\|^- Debian/d' notes.md
+          has '\.rpm$' || sed -i '/\.rpm\|^- Fedora/d' notes.md
+          has 'msi$\|deb$\|rpm$' || sed -i '/desktop versions/d' notes.md
           gh release create "v$V" dist/* --title "Backup Sync $V" --notes-file notes.md --latest

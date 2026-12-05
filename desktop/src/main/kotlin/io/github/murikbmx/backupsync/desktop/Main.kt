@@ -265,7 +265,7 @@ object AppState {
     /** Looks for a new version now; returns what to tell when there is none (the button), null when one is found */
     fun checkUpdate(): String? {
         val current = version ?: return null
-        val r = Updates.latest() ?: return s("update_check_failed")
+        val r = Updates.latest(installerEnding()) ?: return s("update_check_failed")
         if (!Updates.newer(r.version, current)) return s("update_latest", current)
         if (update.value?.version != r.version) {
             update.value = r
@@ -274,19 +274,20 @@ object AppState {
         return null
     }
 
+    /** The end of this system's installer name in a release */
+    private fun installerEnding() = when {
+        SystemIntegration.isWindows -> "-windows-x64.msi"
+        File("/usr/bin/apt-get").exists() -> "-linux-amd64.deb"
+        else -> "-linux-x86_64.rpm"
+    }
+
     /**
      * Downloads the new version and starts its installer: Linux asks for the password (pkexec) and installs the
      * package, which closes this app and starts the new one; Windows opens the msi, which does the same.
      */
     fun installUpdate(r: Updates.Release): String {
         val windows = SystemIntegration.isWindows
-        val apt = File("/usr/bin/apt-get").exists()
-        val ending = when {
-            windows -> "-windows-x64.msi"
-            apt -> "-linux-amd64.deb"
-            else -> "-linux-x86_64.rpm"
-        }
-        val (name, url) = r.file(ending) ?: throw java.io.IOException(s("update_no_file"))
+        val (name, url) = r.file(installerEnding()) ?: throw java.io.IOException(s("update_no_file"))
         val file = File(System.getProperty("java.io.tmpdir"), name)
         val title = s("update_downloading", r.version)
         busy.value = title

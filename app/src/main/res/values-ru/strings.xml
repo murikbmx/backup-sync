@@ -5,7 +5,7 @@
     <string name="synced_at">Синхронизировано %1$s · %2$s</string>
     <string name="password_mismatch">Пароль не подходит к бэкапу в репозитории</string>
     <string name="auto_error">Автосинхронизация: %s</string>
-    <string name="error_retry">Ошибка: %s. Повтор через 5 мин</string>
+    <string name="error_retry">Ошибка: %s. Повтор через минуту</string>
     <string name="auto_sync">Автосинхронизация</string>
     <string name="interval_now">Сразу при изменении</string>
     <string name="interval_min">Каждые %d мин</string>
@@ -211,4 +211,15 @@
     <string name="trash_gone">Удалён насовсем: %s</string>
     <string name="upload_cancelled">✕ %1$s: загрузка отменена, файл убран</string>
     <string name="upload_cancel">Отменить</string>
+    <string name="state_checking">Проверка…</string>
+    <string name="state_synced">Всё в облаке</string>
+    <string name="state_wifi">Ждёт Wi-Fi</string>
+    <string name="state_offline">Нет связи с облаком</string>
+    <string name="offline_text">Повторит сам, когда появится сеть</string>
+    <string name="state_sending">Отправка</string>
+    <string name="state_error">Ошибка синхронизации</string>
+    <string name="error_unknown">Непредвиденная ошибка (%s)</string>
+    <string name="error_secure">Не удалось защищённое соединение с облаком. Проверьте дату и время на телефоне</string>
+    <string name="error_no_space">На телефоне не хватает места</string>
+    <string name="error_access">Нет доступа к файлу в папке BackupSync</string>
 </resources>

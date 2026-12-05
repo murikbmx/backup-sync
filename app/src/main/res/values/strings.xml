@@ -6,7 +6,7 @@
     <string name="synced_at">Synced %1$s · %2$s</string>
     <string name="password_mismatch">The password does not match the backup in the repo</string>
     <string name="auto_error">Auto sync: %s</string>
-    <string name="error_retry">Error: %s. Retrying in 5 min</string>
+    <string name="error_retry">Error: %s. Retrying in a minute</string>
     <string name="auto_sync">Auto sync</string>
     <string name="interval_now">Right after a change</string>
     <string name="interval_min">Every %d min</string>
@@ -208,4 +208,15 @@
     <string name="trash_gone">Deleted for good: %s</string>
     <string name="upload_cancelled">✕ %1$s: upload cancelled, the file was removed</string>
     <string name="upload_cancel">Cancel</string>
+    <string name="state_checking">Checking…</string>
+    <string name="state_synced">Everything is in the cloud</string>
+    <string name="state_wifi">Waiting for Wi-Fi</string>
+    <string name="state_offline">No connection to the cloud</string>
+    <string name="offline_text">Will try again by itself when the network is back</string>
+    <string name="state_sending">Sending</string>
+    <string name="state_error">Sync failed</string>
+    <string name="error_unknown">Unexpected error (%s)</string>
+    <string name="error_secure">The secure connection to the cloud failed. Check the date and time on the phone</string>
+    <string name="error_no_space">Not enough space on the phone</string>
+    <string name="error_access">No access to a file in the BackupSync folder</string>
 </resources>

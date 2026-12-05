@@ -23,6 +23,11 @@ import androidx.core.content.ContextCompat
 import io.github.murikbmx.backupsync.core.Mega
 import io.github.murikbmx.backupsync.core.MegaWatch
 import java.io.File
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 /**
  * Always on while a storage is set: a file put into the own subfolder goes to the storage a moment later,
@@ -71,7 +76,7 @@ class SyncService : Service() {
         thread = HandlerThread("sync").also { it.start() }
         handler = Handler(thread.looper)
         createChannel()
-        val n = notification(str(R.string.sync_on))
+        val n = notification(str(R.string.state_checking), str(R.string.sync_on))
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -158,7 +163,7 @@ class SyncService : Service() {
         if (!onWifi()) {
             waitingUpload = true
             SyncLog.setWaitingWifi(true)
-            update(str(R.string.waiting_wifi))
+            update(str(R.string.state_wifi), str(R.string.waiting_wifi))
             return
         }
         waitingUpload = false
@@ -166,11 +171,18 @@ class SyncService : Service() {
         try {
             val n = Sync.upload(this)
             if (n > 0) { SyncLog.add(str(R.string.auto_uploaded, n)); SyncLog.changed() }
-            update(str(R.string.sync_on))
+            offline = false
+            update(str(R.string.state_synced), str(R.string.sync_on))
             clearError()
         } catch (e: Exception) {
-            fail(e)
-            schedule(RETRY_MS)
+            if (isOffline(e)) {
+                waitingUpload = true // tried again as soon as the network is back, or in a moment anyway
+                goneOffline()
+                schedule(OFFLINE_RETRY_MS)
+            } else {
+                fail(e)
+                schedule(RETRY_MS)
+            }
         }
     }
 
@@ -183,19 +195,56 @@ class SyncService : Service() {
         waitingRefresh = false
         try {
             if (Sync.refresh(this) > 0) SyncLog.changed()
+            if (offline || lastError != null) { offline = false; update(str(R.string.state_synced), str(R.string.sync_on)) }
             clearError()
         } catch (e: Exception) {
-            fail(e)
+            if (isOffline(e)) {
+                waitingRefresh = true
+                goneOffline()
+            } else {
+                fail(e)
+            }
+        }
+    }
+
+    /** No network for a moment (Wi-Fi coming back, the servers not found): not worth a word in the log */
+    private fun isOffline(e: Throwable): Boolean {
+        var c: Throwable? = e
+        while (c != null) {
+            if (c is UnknownHostException || c is ConnectException || c is NoRouteToHostException ||
+                c is SocketTimeoutException || c is SocketException) return true
+            c = c.cause
+        }
+        return false
+    }
+
+    @Volatile private var offline = false
+
+    private fun goneOffline() {
+        offline = true
+        update(str(R.string.state_offline), str(R.string.offline_text))
+    }
+
+    /** What went wrong, in words a person understands */
+    private fun explain(e: Exception): String {
+        if (e is WrongPasswordException) return str(R.string.password_mismatch)
+        val m = e.message ?: return str(R.string.error_unknown, e.javaClass.simpleName)
+        return when {
+            e is javax.net.ssl.SSLException -> str(R.string.error_secure)
+            m.contains("ENOSPC") || m.contains("No space left", ignoreCase = true) -> str(R.string.error_no_space)
+            m.contains("EACCES") || m.contains("Permission denied", ignoreCase = true) -> str(R.string.error_access)
+            else -> m
         }
     }
 
     private fun fail(e: Exception) {
-        val msg = if (e is WrongPasswordException) str(R.string.password_mismatch) else e.message ?: e.javaClass.simpleName
-        SyncLog.add(str(R.string.auto_error, msg))
-        update(str(R.string.error_retry, msg))
-        // a separate notice that is seen (the one above is silent); once per kind of error
+        offline = false
+        val msg = explain(e)
+        update(str(R.string.state_error), str(R.string.error_retry, msg))
+        // once per kind of error: the log, and a separate notice that is seen (the one above is silent)
         if (msg != lastError) {
             lastError = msg
+            SyncLog.add(str(R.string.auto_error, msg))
             val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             val n = Notification.Builder(this, ERRORS)
                 .setSmallIcon(R.drawable.ic_notification)
@@ -226,14 +275,14 @@ class SyncService : Service() {
         nm.createNotificationChannel(NotificationChannel(ERRORS, str(R.string.error_channel), NotificationManager.IMPORTANCE_DEFAULT))
     }
 
-    private fun notification(text: String, cancelPath: String? = null, percent: Int = -1): Notification {
+    private fun notification(title: String, text: String, cancelPath: String? = null, percent: Int = -1): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val b = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Backup Sync")
+            .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
@@ -255,18 +304,18 @@ class SyncService : Service() {
     private fun showProgress(text: String?) {
         val path = SyncEngine.sendingNow
         if (text == null || !text.startsWith("↑ ") || path == null) {
-            if (progressShown != 0L) { progressShown = 0L; update(str(R.string.sync_on)) }
+            if (progressShown != 0L) { progressShown = 0L; update(str(R.string.state_synced), str(R.string.sync_on)) }
             return
         }
         val now = System.currentTimeMillis()
         if (now - progressShown < 1_000) return // the system drops notifications that come too often
         progressShown = now
         val percent = text.substringAfterLast("  ").removeSuffix("%").toIntOrNull() ?: -1
-        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text, path, percent)) }
+        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(str(R.string.state_sending), text.removePrefix("↑ "), path, percent)) }
     }
 
-    private fun update(text: String) {
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
+    private fun update(title: String, text: String) {
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(title, text))
     }
 
     companion object {
@@ -276,6 +325,7 @@ class SyncService : Service() {
         private const val ERROR_ID = 2
         private const val DEBOUNCE_MS = 2_000L
         private const val RETRY_MS = 60_000L
+        private const val OFFLINE_RETRY_MS = 30_000L
         private const val GITHUB_REFRESH_MS = 60_000L
         private const val MEGA_REFRESH_MS = 10 * 60_000L
         private const val ACTION_REFRESH = "refresh"
