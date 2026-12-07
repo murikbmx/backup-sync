@@ -48,5 +48,6 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.2")
+    implementation("androidx.work:work-runtime:2.10.1") // syncing in the background, on Wi-Fi, a few times an hour
     implementation("androidx.core:core-ktx:1.16.0") // FileProvider: hand contacts.vcf to the Contacts app
 }

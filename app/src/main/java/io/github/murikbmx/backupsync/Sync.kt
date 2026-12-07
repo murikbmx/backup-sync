@@ -120,6 +120,9 @@ object Sync {
      * Stops sending [path] ("Docs/film.mkv"): it goes from the phone (only the copy in BackupSync, the original
      * the user picked stays where it was) and from the cloud. A file still waiting (for Wi-Fi, say) is removed now.
      */
+    /** One sync at a time: the service (app on the screen) and the background run never overlap */
+    val lock = Any()
+
     fun cancelUpload(path: String) {
         if (SyncEngine.cancelUpload(path)) return
         val f = File(dir, path)

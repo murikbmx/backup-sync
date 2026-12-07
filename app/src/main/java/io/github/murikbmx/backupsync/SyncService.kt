@@ -21,7 +21,6 @@ import android.os.HandlerThread
 import android.os.IBinder
 import androidx.core.content.ContextCompat
 import io.github.murikbmx.backupsync.core.Mega
-import io.github.murikbmx.backupsync.core.MegaWatch
 import java.io.File
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -30,9 +29,11 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
 /**
- * Always on while a storage is set: a file put into the own subfolder goes to the storage a moment later,
- * and the files of the other systems show up as placeholders (checked every few minutes; the storage
- * cannot tell the phone about changes by itself).
+ * On while the app is on the screen: a file put into the folder goes to the storage a moment later, and
+ * what the computers changed shows up at once (MEGA tells about it on Wi-Fi) or within a minute (GitHub).
+ * When the app goes to the background, what is going on is finished and the service ends with its
+ * notification; from then on [SyncWorker] syncs about every 15 minutes on Wi-Fi. A service that stayed on
+ * kept the mobile radio awake all day.
  */
 class SyncService : Service() {
     private lateinit var thread: HandlerThread
@@ -48,7 +49,12 @@ class SyncService : Service() {
         }
     }
     private val quickRefresh = Runnable { refresh() }
-    private var watch: MegaWatch? = null
+    private var mega: Mega.Session? = null
+    private var listener: MegaListener? = null
+
+    /** The app is on the screen; when it is not, the service finishes what is going on and ends */
+    private var shown = false
+    private val finishTask = Runnable { finish() }
 
     /** Something waits for Wi-Fi: automatic syncing does not use mobile data */
     @Volatile private var waitingUpload = false
@@ -63,10 +69,66 @@ class SyncService : Service() {
 
     private val network = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) return
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) {
+                stopListening() // mobile data: no waiting for MEGA's news
+                return
+            }
+            listen()
+            if (!shown) return
             if (waitingUpload) schedule(1_000)
             if (waitingRefresh) { handler.removeCallbacks(quickRefresh); handler.postDelayed(quickRefresh, 1_000) }
         }
+
+        override fun onLost(n: Network) = stopListening()
+    }
+
+    /** MEGA's news, only while the app is on the screen and the phone is on Wi-Fi (runs on the handler) */
+    private fun listen() {
+        val session = mega ?: return
+        if (!shown || listener != null || !onWifi()) return
+        listener = MegaListener(session) {
+            handler.removeCallbacks(quickRefresh)
+            handler.postDelayed(quickRefresh, 1_500) // one check for a burst of changes
+        }.also { it.start() }
+    }
+
+    private fun stopListening() {
+        listener?.stop()
+        listener = null
+    }
+
+    /** The app came to the screen: everything at once again */
+    private fun show() {
+        handler.removeCallbacks(finishTask)
+        if (shown) return
+        shown = true
+        listen()
+        schedule(0)
+        handler.removeCallbacks(refreshTask)
+        handler.post(refreshTask)
+    }
+
+    /** The app left the screen; a moment later (a screen turned, another window of the app) the service ends */
+    private fun hide() {
+        if (!shown) return
+        shown = false
+        stopListening()
+        handler.removeCallbacks(refreshTask)
+        handler.removeCallbacks(quickRefresh)
+        handler.removeCallbacks(finishTask)
+        handler.postDelayed(finishTask, FINISH_DELAY_MS)
+    }
+
+    /** Sends what is still waiting (the handler runs it after what is going on), then the service ends */
+    private fun finish() {
+        if (shown) return
+        if (handler.hasCallbacks(uploadTask)) {
+            handler.removeCallbacks(uploadTask)
+            if (onWifi()) upload()
+        }
+        if (shown) return
+        instance = null
+        stopSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -82,22 +144,17 @@ class SyncService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, n)
         }
+        instance = this
         handler.post { watch() }
         // a file going up: its percentage and "Cancel" in the notification
         SyncLog.onProgress = { text -> showProgress(text) }
         // MEGA tells about changes at once; GitHub is asked every minute (unchanged answers cost nothing)
         val prefs = Prefs(this)
-        val mega = if (prefs.storage == "mega") Mega.Session.decode(prefs.megaSession) else null
-        if (mega != null) {
-            refreshEvery = MEGA_REFRESH_MS
-            watch = MegaWatch(mega) {
-                handler.removeCallbacks(quickRefresh)
-                handler.postDelayed(quickRefresh, 1_500) // one check for a burst of changes
-            }.also { it.start() }
-        }
-        schedule(0) // catch up with what changed while the service was not running
-        handler.post(refreshTask)
+        mega = if (prefs.storage == "mega") Mega.Session.decode(prefs.megaSession) else null
+        if (mega != null) refreshEvery = MEGA_REFRESH_MS
         runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network, handler) }
+        // catches up with what changed while the service was not running
+        handler.post { if (BackupSyncApp.visible) show() else { schedule(0); handler.postDelayed(finishTask, FINISH_DELAY_MS) } }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -105,17 +162,20 @@ class SyncService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_REFRESH) handler.post { refresh() }
+        if (intent?.action == ACTION_REFRESH) handler.post { if (shown) refresh() else show() }
+        if (intent?.action == ACTION_SHOW) handler.post { show() }
         // not through the handler: it is busy with the very upload being stopped
         if (intent?.action == ACTION_CANCEL) intent.getStringExtra(EXTRA_PATH)?.let { Sync.cancelUpload(it) }
-        return START_STICKY
+        // not started again by the system after it is killed: SyncWorker syncs in the background
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network) }
+        if (instance === this) instance = null
         SyncLog.onProgress = null
-        watch?.stop()
-        watch = null
+        listener?.stop()
+        listener = null
         observers.forEach { it.stopWatching() }
         observers.clear()
         thread.quitSafely()
@@ -169,7 +229,7 @@ class SyncService : Service() {
         waitingUpload = false
         SyncLog.setWaitingWifi(false)
         try {
-            val n = Sync.upload(this)
+            val n = synchronized(Sync.lock) { Sync.upload(this) }
             if (n > 0) { SyncLog.add(str(R.string.auto_uploaded, n)); SyncLog.changed() }
             offline = false
             update(str(R.string.state_synced), str(R.string.sync_on))
@@ -194,7 +254,7 @@ class SyncService : Service() {
         }
         waitingRefresh = false
         try {
-            if (Sync.refresh(this) > 0) SyncLog.changed()
+            if (synchronized(Sync.lock) { Sync.refresh(this) } > 0) SyncLog.changed()
             if (offline || lastError != null) { offline = false; update(str(R.string.state_synced), str(R.string.sync_on)) }
             clearError()
         } catch (e: Exception) {
@@ -207,34 +267,11 @@ class SyncService : Service() {
         }
     }
 
-    /** No network for a moment (Wi-Fi coming back, the servers not found): not worth a word in the log */
-    private fun isOffline(e: Throwable): Boolean {
-        var c: Throwable? = e
-        while (c != null) {
-            if (c is UnknownHostException || c is ConnectException || c is NoRouteToHostException ||
-                c is SocketTimeoutException || c is SocketException) return true
-            c = c.cause
-        }
-        return false
-    }
-
     @Volatile private var offline = false
 
     private fun goneOffline() {
         offline = true
         update(str(R.string.state_offline), str(R.string.offline_text))
-    }
-
-    /** What went wrong, in words a person understands */
-    private fun explain(e: Exception): String {
-        if (e is WrongPasswordException) return str(R.string.password_mismatch)
-        val m = e.message ?: return str(R.string.error_unknown, e.javaClass.simpleName)
-        return when {
-            e is javax.net.ssl.SSLException -> str(R.string.error_secure)
-            m.contains("ENOSPC") || m.contains("No space left", ignoreCase = true) -> str(R.string.error_no_space)
-            m.contains("EACCES") || m.contains("Permission denied", ignoreCase = true) -> str(R.string.error_access)
-            else -> m
-        }
     }
 
     private fun fail(e: Exception) {
@@ -328,15 +365,60 @@ class SyncService : Service() {
         private const val OFFLINE_RETRY_MS = 30_000L
         private const val GITHUB_REFRESH_MS = 60_000L
         private const val MEGA_REFRESH_MS = 10 * 60_000L
+        private const val FINISH_DELAY_MS = 3_000L
         private const val ACTION_REFRESH = "refresh"
+        private const val ACTION_SHOW = "show"
         private const val ACTION_CANCEL = "cancel"
         private const val EXTRA_PATH = "path"
 
+        @Volatile private var instance: SyncService? = null
+
+        /** The service is on (the app is on the screen, or is finishing what it was doing) */
+        val isRunning get() = instance != null
+
         fun canRun(context: Context) = Prefs(context).configured && Sync.hasFilesAccess()
+
+        /** The app came to the screen (any of its windows) */
+        fun appShown(context: Context) {
+            if (!canRun(context)) return
+            runCatching {
+                ContextCompat.startForegroundService(context, Intent(context, SyncService::class.java).setAction(ACTION_SHOW))
+            }
+        }
+
+        /** None of the app's windows is on the screen any more */
+        fun appHidden() {
+            val s = instance ?: return
+            s.handler.post { s.hide() }
+        }
+
+        /** No network for a moment (Wi-Fi coming back, the servers not found): not worth a word in the log */
+        fun isOffline(e: Throwable): Boolean {
+            var c: Throwable? = e
+            while (c != null) {
+                if (c is UnknownHostException || c is ConnectException || c is NoRouteToHostException ||
+                    c is SocketTimeoutException || c is SocketException) return true
+                c = c.cause
+            }
+            return false
+        }
+
+        /** What went wrong, in words a person understands */
+        fun explain(e: Exception): String {
+            if (e is WrongPasswordException) return str(R.string.password_mismatch)
+            val m = e.message ?: return str(R.string.error_unknown, e.javaClass.simpleName)
+            return when {
+                e is javax.net.ssl.SSLException -> str(R.string.error_secure)
+                m.contains("ENOSPC") || m.contains("No space left", ignoreCase = true) -> str(R.string.error_no_space)
+                m.contains("EACCES") || m.contains("Permission denied", ignoreCase = true) -> str(R.string.error_access)
+                else -> m
+            }
+        }
 
         fun start(context: Context) {
             if (!canRun(context)) return
-            ContextCompat.startForegroundService(context, Intent(context, SyncService::class.java))
+            SyncWorker.schedule(context)
+            runCatching { ContextCompat.startForegroundService(context, Intent(context, SyncService::class.java)) }
         }
 
         /** After the storage or the password changed: everything is checked again */
@@ -348,7 +430,9 @@ class SyncService : Service() {
         /** Checks the other systems' files now (the app was opened) */
         fun refreshNow(context: Context) {
             if (!canRun(context)) return
-            ContextCompat.startForegroundService(context, Intent(context, SyncService::class.java).setAction(ACTION_REFRESH))
+            runCatching {
+                ContextCompat.startForegroundService(context, Intent(context, SyncService::class.java).setAction(ACTION_REFRESH))
+            }
         }
 
         fun stop(context: Context) {
@@ -357,9 +441,9 @@ class SyncService : Service() {
     }
 }
 
-/** Starts auto sync again after a reboot or an app update */
+/** After a reboot or an app update: background syncing is on (no service until the app is opened) */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        SyncService.start(context)
+        SyncWorker.schedule(context)
     }
 }
