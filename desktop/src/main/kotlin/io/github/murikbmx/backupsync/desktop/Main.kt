@@ -92,7 +92,6 @@ import io.github.murikbmx.backupsync.core.GitHubStorage
 import io.github.murikbmx.backupsync.core.Mega
 import io.github.murikbmx.backupsync.core.MegaException
 import io.github.murikbmx.backupsync.core.MegaStorage
-import io.github.murikbmx.backupsync.core.MegaWatch
 import io.github.murikbmx.backupsync.core.Storage
 import io.github.murikbmx.backupsync.core.SyncEngine
 import io.github.murikbmx.backupsync.core.Updates
@@ -337,7 +336,7 @@ object AutoSync {
         refreshWanted = true
     }
 
-    private var watch: MegaWatch? = null
+    private var watch: MegaListener? = null
 
     fun restart() {
         job?.cancel()
@@ -346,7 +345,7 @@ object AutoSync {
         watch?.stop()
         watch = null
         val mega = if (Config.storage == "mega") Mega.Session.decode(Config.megaSession) else null
-        if (mega != null) watch = MegaWatch(mega) { refreshNow() }.also { it.start() }
+        if (mega != null) watch = MegaListener(mega) { refreshNow() }.also { it.start() }
         val refreshEvery = if (mega != null) 5 * 60_000L else 20_000L
         job = scope.launch {
             var last = emptyMap<String, Pair<Long, Long>>()

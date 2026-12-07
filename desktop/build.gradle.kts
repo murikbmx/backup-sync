@@ -14,6 +14,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core"))
+    implementation("org.json:json:20240303") // MegaListener reads MEGA's answers
     implementation(compose.desktop.currentOs)
     implementation(compose.material3)
     implementation(compose.materialIconsExtended)
