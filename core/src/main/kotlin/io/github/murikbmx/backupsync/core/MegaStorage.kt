@@ -18,8 +18,8 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
     private val files = HashMap<String, Mega.Node>()
     private var rubbish = ""
 
-    private fun load() {
-        nodes = mega.nodes()
+    private fun load(known: List<Mega.Node>? = null) {
+        nodes = known ?: mega.nodes()
         folders.clear()
         files.clear()
         val root = nodes.first { it.type == 2 }.handle
@@ -41,10 +41,20 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
             }
         }
         if (top != null) walk(base, "")
+        if (known == null) last = if (top != null) Listing(stateName, System.nanoTime(), nodes) else null
     }
 
     override fun list(): Map<String, Storage.Remote> {
         load()
+        return listed()
+    }
+
+    override fun recent(): Map<String, Storage.Remote> {
+        load(last?.takeIf { it.account == stateName && System.nanoTime() - it.time < RECENT_NS }?.nodes)
+        return listed()
+    }
+
+    private fun listed(): Map<String, Storage.Remote> {
         return files.mapValues { (_, n) -> Storage.Remote(n.handle, n.attrs.optString(HASH_ATTR), n.size) }
     }
 
@@ -66,6 +76,7 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
 
     override fun begin(): Storage.Batch = object : Storage.Batch {
         override fun put(path: String, size: Long, data: InputStream): String {
+            last = null
             if (folders.isEmpty()) load()
             val old = files[path]
             val parent = folder(path.substringBeforeLast('/', ""))
@@ -83,11 +94,13 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
         }
 
         override fun delete(path: String) {
+            last = null
             val old = files[path] ?: return
             if (rubbish.isNotEmpty()) mega.trash(old.handle, rubbish)
         }
 
         override fun move(from: String, to: String, file: Storage.Remote) {
+            last = null
             if (folders.isEmpty()) load()
             val node = files.values.firstOrNull { it.handle == file.id } ?: throw MegaException(-9, t("mega_error", -9))
             val name = to.substringAfterLast('/')
@@ -98,16 +111,22 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
         }
 
         override fun deleteFolder(path: String) {
+            last = null
             val handle = folders[path] ?: return
             if (rubbish.isNotEmpty()) mega.trash(handle, rubbish)
             folders.keys.removeAll { it == path || it.startsWith("$path/") }
         }
 
-        override fun commit(message: String) {} // every change is applied right away
+        override fun commit(message: String) { last = null } // every change is applied right away
     }
 
     companion object {
         const val FOLDER = "BackupSync"
         private const val HASH_ATTR = "bsh"
+
+        /** The last full listing of the account: getting it takes a while when there are many files */
+        private class Listing(val account: String, val time: Long, val nodes: List<Mega.Node>)
+        private const val RECENT_NS = 60_000_000_000L
+        @Volatile private var last: Listing? = null
     }
 }

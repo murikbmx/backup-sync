@@ -15,6 +15,12 @@ interface Storage {
     /** Every file, by its path ("Android/contacts.vcf") */
     fun list(): Map<String, Remote>
 
+    /**
+     * [list], or one of the last minute if there is one: enough to find a file to download.
+     * Not for deciding what to send or delete.
+     */
+    fun recent(): Map<String, Remote> = list()
+
     /** Writes the stored bytes of [file] to [out] as they arrive (not closed here) */
     fun read(file: Remote, out: OutputStream)
 

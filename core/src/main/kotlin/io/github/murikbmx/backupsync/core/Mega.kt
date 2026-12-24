@@ -12,6 +12,12 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.IvParameterSpec
@@ -45,7 +51,7 @@ class Mega(private var session: Session? = null) {
         val key: ByteArray?, val size: Long, val attrs: JSONObject,
     )
 
-    private var seq = SecureRandom().nextInt(0x7fffffff)
+    private val seq = AtomicInteger(SecureRandom().nextInt(0x3fffffff))
 
     // -------------------- API --------------------
 
@@ -54,7 +60,7 @@ class Mega(private var session: Session? = null) {
         var delay = 250L
         repeat(8) {
             val sid = session?.sid
-            val url = "https://g.api.mega.co.nz/cs?id=${seq++}" + (if (sid != null) "&sid=$sid" else "")
+            val url = "https://g.api.mega.co.nz/cs?id=${seq.getAndIncrement()}" + (if (sid != null) "&sid=$sid" else "")
             val conn = URL(url).openConnection() as HttpURLConnection
             try {
                 conn.requestMethod = "POST"
@@ -353,8 +359,9 @@ class Mega(private var session: Session? = null) {
     }
 
     /**
-     * Writes the file of [node] to [out] as it arrives (not closed here), checking its MAC at the end.
-     * After a network error it goes on from where it stopped.
+     * Writes the file of [node] to [out] in order (not closed here), checking its MAC at the end.
+     * A single connection to MEGA is slow far from its servers, so a big file comes in pieces over
+     * [CONNECTIONS] connections; at most that many pieces are held in memory.
      */
     fun download(node: Node, out: OutputStream) {
         val k = node.key ?: throw MegaException(-14, t("mega_error", -14))
@@ -366,43 +373,53 @@ class Mega(private var session: Session? = null) {
         val c = Cipher.getInstance("AES/CTR/NoPadding")
         c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(nonce + ByteArray(8)))
         val mac = MetaMac(key, nonce)
-        val buf = ByteArray(64 * 1024)
-        var received = 0L
+        inPieces(size, DOWN_PIECE, CONNECTIONS, { from, buf, len, stopped -> readRange(url, from, buf, len, stopped) }) { buf, len ->
+            c.update(buf, 0, len, buf, 0)
+            mac.update(buf, 0, len)
+            out.write(buf, 0, len)
+        }
+        if (!mac.finish().contentEquals(k.copyOfRange(24, 32))) {
+            throw MegaException(-14, t("mega_mac", node.name))
+        }
+    }
+
+    /** Reads [len] bytes of [url] at [from] into [buf]; after a network error it goes on from where it stopped */
+    private fun readRange(url: String, from: Long, buf: ByteArray, len: Int, stopped: () -> Boolean) {
+        var got = 0
         var tries = 0
         var delay = 1_000L
-        while (received < size) {
-            val conn = URL(if (received == 0L) url else "$url/$received-${size - 1}").openConnection() as HttpURLConnection
+        while (got < len) {
+            val conn = URL("$url/${from + got}-${from + len - 1}").openConnection() as HttpURLConnection
+            var whole = false
             try {
                 conn.connectTimeout = 20_000
-                conn.readTimeout = 120_000
+                conn.readTimeout = 20_000 // a connection gone silent: a new one goes on from here
                 val code = conn.responseCode
                 if (code == 509) throw error(-17) // transfer quota
                 if (code in 400..499) throw MegaException(code, t("mega_error", code))
                 if (code >= 500) throw IOException(t("mega_error", code))
                 conn.inputStream.use { input ->
-                    while (received < size) {
-                        val r = input.read(buf, 0, minOf(buf.size.toLong(), size - received).toInt())
+                    while (got < len) {
+                        if (stopped()) throw InterruptedException()
+                        val r = input.read(buf, got, len - got)
                         if (r < 0) break
-                        val plain = c.update(buf, 0, r) ?: ByteArray(0)
-                        mac.update(plain, 0, plain.size)
-                        out.write(plain)
-                        received += r
-                        tries = 0
+                        got += r
+                        if (r > 0) tries = 0
                     }
+                    // read to the end: the connection is used again for the next piece
+                    whole = got == len && input.read() < 0
                 }
-                if (received < size) throw IOException(t("mega_error", -3))
+                if (got < len) throw IOException(t("mega_error", -3))
             } catch (e: MegaException) {
                 throw e
             } catch (e: IOException) {
-                if (++tries >= RETRIES) throw e
-                Thread.sleep(delay); delay = minOf(delay * 2, 30_000)
+                if (got < len) {
+                    if (++tries >= RETRIES) throw e
+                    Thread.sleep(delay); delay = minOf(delay * 2, 30_000)
+                }
             } finally {
-                conn.disconnect()
+                if (!whole) conn.disconnect()
             }
-        }
-        c.doFinal()?.let { if (it.isNotEmpty()) { mac.update(it, 0, it.size); out.write(it) } }
-        if (!mac.finish().contentEquals(k.copyOfRange(24, 32))) {
-            throw MegaException(-14, t("mega_mac", node.name))
         }
     }
 
@@ -467,6 +484,54 @@ class Mega(private var session: Session? = null) {
         /** End of the first 8 MAC chunks (128 KB × 1+2+…+8) */
         private const val FIRST_PIECE = 36L * 131072
         private const val RETRIES = 5
+        private const val DOWN_PIECE = 8 shl 20
+        private const val CONNECTIONS = 6
+
+        /**
+         * Reads [size] bytes in pieces of [piece] with [threads] at once and hands them to [use] in order.
+         * [read] fills the buffer with the bytes at an offset and gives up when its last argument says so.
+         * The first error stops everything and is thrown as it is.
+         */
+        internal fun inPieces(
+            size: Long, piece: Int, threads: Int,
+            read: (from: Long, buf: ByteArray, len: Int, stopped: () -> Boolean) -> Unit,
+            use: (buf: ByteArray, len: Int) -> Unit,
+        ) {
+            if (size <= 0) return
+            if (size <= piece) {
+                val buf = ByteArray(size.toInt())
+                read(0, buf, buf.size) { false }
+                use(buf, buf.size)
+                return
+            }
+            val stop = AtomicBoolean(false)
+            val pool = Executors.newFixedThreadPool(threads) { r -> Thread(r, "mega-down").apply { isDaemon = true } }
+            try {
+                val coming = ArrayDeque<Pair<Future<ByteArray>, Int>>()
+                val free = ArrayDeque<ByteArray>()
+                var asked = 0L
+                while (asked < size || coming.isNotEmpty()) {
+                    while (asked < size && coming.size < threads) {
+                        val from = asked
+                        val len = minOf(piece.toLong(), size - from).toInt()
+                        val buf = free.removeFirstOrNull() ?: ByteArray(piece)
+                        coming += pool.submit(Callable { read(from, buf, len, stop::get); buf }) to len
+                        asked += len
+                    }
+                    val (next, len) = coming.removeFirst()
+                    val buf = try {
+                        next.get()
+                    } catch (e: ExecutionException) {
+                        throw e.cause ?: e
+                    }
+                    use(buf, len)
+                    free += buf
+                }
+            } finally {
+                stop.set(true)
+                pool.shutdownNow()
+            }
+        }
 
         private fun https(url: String) = if (url.startsWith("http://")) "https://" + url.removePrefix("http://") else url
 

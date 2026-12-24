@@ -172,6 +172,68 @@ class CoreTest {
     }
 
     @Test
+    fun piecesComeInOrder() {
+        for (n in listOf(0, 1, 1000, 1001, 25_333)) {
+            val d = data(n)
+            val out = ByteArrayOutputStream()
+            Mega.inPieces(n.toLong(), 1000, 6, { from, buf, len, _ ->
+                Thread.sleep((from / 1000 * 7) % 5) // later pieces may be ready first
+                d.copyInto(buf, 0, from.toInt(), from.toInt() + len)
+            }) { buf, len -> out.write(buf, 0, len) }
+            assertContentEquals(d, out.toByteArray(), "pieces of $n")
+        }
+        val e = assertFailsWith<MegaException> {
+            Mega.inPieces(10_000, 1000, 6, { from, _, _, _ -> if (from == 3000L) throw MegaException(-17, "quota") }) { _, _ -> }
+        }
+        assertEquals(-17, e.code)
+    }
+
+    /** A download does not wait for an upload going on, and that upload leaves the new file and its record alone */
+    @Test
+    fun fetchDuringUpload() {
+        for (password in listOf("", "secret")) {
+            val storage = MemoryStorage()
+            val other = SyncEngine(tempDir(), "Linux", tempDir()) {}
+            File(other.dir, "want.txt").writeText("wanted")
+            File(other.dir, "d").mkdirs()
+            for (i in 1..9) File(other.dir, "d/$i.txt").writeText("file $i")
+            other.upload(storage, password, "test")
+
+            val here = SyncEngine(tempDir(), "Windows", tempDir()) {}
+            here.refresh(storage, password)
+            File(here.dir, "a.bin").writeBytes(data(5000))
+            val started = java.util.concurrent.CountDownLatch(1)
+            val goOn = java.util.concurrent.CountDownLatch(1)
+            val slow = object : Storage by storage {
+                override fun begin(): Storage.Batch {
+                    val b = storage.begin()
+                    return object : Storage.Batch by b {
+                        override fun put(path: String, size: Long, data: InputStream): String {
+                            started.countDown()
+                            goOn.await()
+                            return b.put(path, size, data)
+                        }
+                    }
+                }
+            }
+            var sent = -1
+            val up = Thread { sent = here.upload(slow, password, "test") }.apply { isDaemon = true; start() }
+            started.await()
+            val get = java.util.concurrent.CompletableFuture.supplyAsync {
+                here.fetch(storage, password, "want.txt").readText() to here.fetchFolder(storage, password, "d")
+            }
+            assertEquals("wanted" to 9, get.get(20, java.util.concurrent.TimeUnit.SECONDS))
+            goOn.countDown()
+            up.join()
+            assertEquals(1, sent)
+            assertEquals(0, here.upload(storage, password, "test"), "fetched files are known, nothing goes back up")
+            assertEquals(0, here.refresh(storage, password))
+            assertEquals(11, here.localFiles().size, "no copies kept aside")
+            for (i in 1..9) assertEquals("file $i", File(here.dir, "d/$i.txt").readText())
+        }
+    }
+
+    @Test
     fun editedAnywhereGoesEverywhere() {
         for (password in listOf("", "secret")) {
             val storage = MemoryStorage()

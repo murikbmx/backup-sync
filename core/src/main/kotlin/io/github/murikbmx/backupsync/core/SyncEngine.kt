@@ -4,6 +4,9 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
 
 /**
  * Syncs a folder with the backup storage (a GitHub repo or a MEGA folder): one folder, the same on every device,
@@ -155,15 +158,20 @@ class SyncEngine(
      */
     private class State(stateDir: File, name: String) {
         private val file = File(stateDir, "$name.json")
-        private val json = runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() }
+        private fun read() = synchronized(STATE_LOCK) { runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() } }
+        private val json = read()
+        /** What was changed through this object: a download running beside a sync writes its own entries */
+        private val changed = HashSet<String>()
         fun plain(path: String): String? = json.optJSONObject(path)?.optString("plain")
         fun remote(path: String): String? = json.optJSONObject(path)?.optString("remote")
         /** The path it is stored under (with ".enc" or without); null for entries of the first versions */
         fun stored(path: String): String? = json.optJSONObject(path)?.optString("stored")?.takeIf { it.isNotEmpty() }
         fun put(path: String, plain: String, remote: String, stored: String) {
+            changed += path
             json.put(path, JSONObject().put("plain", plain).put("remote", remote).put("stored", stored))
         }
         fun remove(path: String) {
+            changed += path
             json.remove(path)
         }
         /** Every path it holds */
@@ -171,16 +179,18 @@ class SyncEngine(
         /** Since the version that sends deletions; entries of before may stand for files freed up then */
         var tracksDeletions: Boolean
             get() = json.optBoolean(".deletions")
-            set(v) { json.put(".deletions", v) }
-        fun save() {
+            set(v) { changed += ".deletions"; json.put(".deletions", v) }
+        fun save(): Unit = synchronized(STATE_LOCK) {
+            val all = read()
+            for (k in changed) json.opt(k).let { if (it == null) all.remove(k) else all.put(k, it) }
             file.parentFile?.mkdirs()
             // through a temporary file: a crash or a second copy of the app never leaves half a file
             val tmp = File(file.parentFile, file.name + ".tmp")
-            tmp.writeText(json.toString())
+            tmp.writeText(all.toString())
             runCatching {
                 java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
             }.onFailure {
-                file.writeText(json.toString())
+                file.writeText(all.toString())
                 tmp.delete()
             }
         }
@@ -194,6 +204,7 @@ class SyncEngine(
      */
     fun upload(storage: Storage, password: String, message: String): Int = synchronized(LOCK) {
         prepare()
+        forgetFetched()
         // files cancelled while nothing was going up: gone already
         for (p in cancelled.toList()) { cancelled.remove(p); drop(p) }
         if (nothingToUpload()) return 0
@@ -228,12 +239,13 @@ class SyncEngine(
             val meta = remote[Crypto.META_FILE]
             if (meta != null) {
                 // the password must be the one the backup was encrypted with
-                Crypto.key(password, storage.readBytes(meta).decodeToString())
+                keyOf(storage, meta, password)
             } else {
                 Crypto.newKey(password).also { batch.put(Crypto.META_FILE, it.meta.toString(2).toByteArray()) }
             }
         }
         for ((p, f) in localFiles()) {
+            if (justFetched(p)) continue
             var path = p
             var file = f
             val plain = sha(file)
@@ -316,7 +328,7 @@ class SyncEngine(
         val remote = storage.list()
         val key = remote[Crypto.META_FILE]?.let { meta ->
             if (password.isNullOrEmpty()) throw WrongPasswordException()
-            Crypto.key(password, storage.readBytes(meta).decodeToString())
+            keyOf(storage, meta, password)
         }
         val state = State(stateDir, storage.stateName)
         val rootPath = root.canonicalPath + File.separator
@@ -403,6 +415,7 @@ class SyncEngine(
      */
     fun refresh(storage: Storage, password: String): Int = synchronized(LOCK) {
         prepare()
+        forgetFetched()
         val remote = storage.list()
         val cloud = cloudFiles(remote)
         val state = State(stateDir, storage.stateName)
@@ -421,6 +434,7 @@ class SyncEngine(
             }
         }
         for ((path, cf) in cloud) {
+            if (justFetched(path)) continue
             val bad = badName(path)
             if (bad != null) {
                 reportOnce(path, t("cloud_bad_name", path, bad))
@@ -442,7 +456,7 @@ class SyncEngine(
                     if (known == cf.remote.sha) continue
                     if (cf.encrypted) {
                         if (password.isEmpty()) continue
-                        key = key ?: Crypto.key(password, storage.readBytes(remote[Crypto.META_FILE]!!).decodeToString())
+                        key = key ?: keyOf(storage, remote.getValue(Crypto.META_FILE), password)
                     }
                     keepIfEdited(real, path, state)
                     fetch(storage, cf, key, real, state)
@@ -520,23 +534,66 @@ class SyncEngine(
     }
 
     /** The file in the storage; null if it is no longer there */
-    fun info(storage: Storage, path: String): CloudFile? = cloudFiles(storage.list())[path]
+    fun info(storage: Storage, path: String): CloudFile? =
+        cloudFiles(storage.recent())[path] ?: cloudFiles(storage.list())[path]
 
-    /** Downloads a file in place of its placeholder. Returns the downloaded file. */
-    fun fetch(storage: Storage, password: String, path: String): File = synchronized(LOCK) {
-        val remote = storage.list()
-        val cf = cloudFiles(remote)[path] ?: throw IOException(t("cloud_gone", path))
+    /** The key of the backup; its small file is downloaded once, not before every file */
+    private fun keyOf(storage: Storage, meta: Storage.Remote, password: String): Crypto.Key {
+        val id = "${storage.stateName}:${meta.id}:${meta.sha}"
+        val text = keyFile?.takeIf { it.first == id }?.second
+            ?: storage.readBytes(meta).decodeToString().also { keyFile = id to it }
+        return Crypto.key(password, text)
+    }
+
+    /**
+     * Downloads a file in place of its placeholder. Returns the downloaded file.
+     * Does not wait for a sync that is going on (a big upload may take an hour).
+     */
+    fun fetch(storage: Storage, password: String, path: String): File {
+        var remote = storage.recent()
+        val cf = cloudFiles(remote)[path]
+            ?: storage.list().let { remote = it; cloudFiles(it)[path] }
+            ?: throw IOException(t("cloud_gone", path))
         badName(path)?.let { throw IOException(t("cloud_bad_name", path, it)) }
         val key = if (cf.encrypted) {
             if (password.isEmpty()) throw WrongPasswordException()
-            Crypto.key(password, storage.readBytes(remote[Crypto.META_FILE]!!).decodeToString())
+            keyOf(storage, remote.getValue(Crypto.META_FILE), password)
         } else null
-        val state = State(stateDir, storage.stateName)
         val real = File(root, path)
-        fetch(storage, cf, key, real, state)
-        state.save()
-        placeholderOf(path).delete()
+        // a file already here may be going up right now: that one waits
+        if (real.isFile) synchronized(LOCK) { fetchBeside(storage, cf, key) } else fetchBeside(storage, cf, key)
         return real
+    }
+
+    /** Downloads [cf] without [LOCK]: a sync going on leaves the file alone until its next run ([justFetched]) */
+    private fun fetchBeside(storage: Storage, cf: CloudFile, key: Crypto.Key?) {
+        val real = File(root, cf.path)
+        val id = real.absolutePath
+        synchronized(fetchLocks.computeIfAbsent(id) { Any() }) {
+            fetching[id] = true
+            try {
+                log("↓ ${cf.path}" + if (cf.encrypted) " 🔓" else "")
+                receive(storage, cf.remote, if (cf.encrypted) key!! else null, real) { tmp ->
+                    val plain = GitHub.blobSha(tmp)
+                    // the file and its record appear together
+                    synchronized(STATE_LOCK) {
+                        replace(tmp, real)
+                        State(stateDir, storage.stateName).apply { put(cf.path, plain, cf.remote.sha, cf.stored); save() }
+                    }
+                }
+                placeholderOf(cf.path).delete()
+            } finally {
+                fetching[id] = false
+            }
+        }
+    }
+
+    /** Being downloaded, or downloaded since the sync going on has started: it knows nothing of the file yet */
+    private fun justFetched(path: String) = fetching.containsKey(File(root, path).absolutePath)
+
+    /** A new sync starts (before it reads the state): finished downloads are files like any other */
+    private fun forgetFetched() {
+        fetching.values.removeAll { !it }
     }
 
     /**
@@ -724,6 +781,7 @@ class SyncEngine(
         if (remote.keys.none { it != Crypto.META_FILE && it != "README.md" }) return 0
         var n = 0
         for ((path, file) in localFiles()) {
+            if (justFetched(path)) continue
             val stored = state.stored(path) ?: continue
             if (stored in remote || path in remote || (path + Crypto.SUFFIX) in remote) continue
             if (state.plain(path) != sha(file)) continue
@@ -764,26 +822,27 @@ class SyncEngine(
     }
 
     /** Downloads every file of the folder that is only in the storage. Returns the number downloaded. */
-    fun fetchFolder(storage: Storage, password: String, folder: String): Int = synchronized(LOCK) {
+    fun fetchFolder(storage: Storage, password: String, folder: String): Int {
         val remote = storage.list()
-        val files = under(cloudFiles(remote), folder).filterKeys { !File(root, it).isFile && badName(it) == null }
+        val files = under(cloudFiles(remote), folder).filterKeys { !File(root, it).isFile && badName(it) == null }.values
         if (files.isEmpty()) return 0
-        val key = if (files.values.any { it.encrypted }) {
+        val key = if (files.any { it.encrypted }) {
             if (password.isEmpty()) throw WrongPasswordException()
-            Crypto.key(password, storage.readBytes(remote[Crypto.META_FILE]!!).decodeToString())
+            keyOf(storage, remote.getValue(Crypto.META_FILE), password)
         } else null
-        val state = State(stateDir, storage.stateName)
-        var n = 0
+        // small files several at once (most of their time is waiting for the server), then the big ones,
+        // each of which uses several connections by itself
+        val (small, big) = files.partition { it.remote.size in 0..SMALL }
+        val pool = Executors.newFixedThreadPool(FETCH_THREADS) { r -> Thread(r, "fetch").apply { isDaemon = true } }
         try {
-            for ((path, cf) in files) {
-                fetch(storage, cf, key, File(root, path), state)
-                placeholderOf(path).delete()
-                n++
-            }
+            small.map { pool.submit { fetchBeside(storage, it, key) } }.forEach { it.get() }
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
         } finally {
-            state.save()
+            pool.shutdownNow()
         }
-        return n
+        big.forEach { fetchBeside(storage, it, key) }
+        return files.size
     }
 
     /**
@@ -933,7 +992,7 @@ class SyncEngine(
     }
 
     /** Downloads [stored] (decrypted with [key] if given) into [file], through a ".part" file */
-    private fun receive(storage: Storage, stored: Storage.Remote, key: Crypto.Key?, file: File) {
+    private fun receive(storage: Storage, stored: Storage.Remote, key: Crypto.Key?, file: File, place: (File) -> Unit = { replace(it, file) }) {
         file.parentFile?.mkdirs()
         val tmp = File(file.path + ".part")
         try {
@@ -946,6 +1005,10 @@ class SyncEngine(
             tmp.delete()
             throw e
         }
+        place(tmp)
+    }
+
+    private fun replace(tmp: File, file: File) {
         if (!tmp.renameTo(file)) {
             file.delete()
             if (!tmp.renameTo(file)) throw IOException(t("cant_write", file.path))
@@ -972,7 +1035,17 @@ class SyncEngine(
         /** Hashes of local files: path -> size, time, hash */
         private val hashes = HashMap<String, Triple<Long, Long, String>>()
         val PLATFORMS = listOf("Android", "Windows", "Linux")
+        /** One sync (or change of the storage) at a time; downloads the user asks for do not wait for it */
         private val LOCK = Any()
+        /** The state file; taken last and only for a moment */
+        private val STATE_LOCK = Any()
+        /** Files downloaded beside a sync, by their full path: true while it is going on */
+        private val fetching = ConcurrentHashMap<String, Boolean>()
+        private val fetchLocks = ConcurrentHashMap<String, Any>()
+        /** The last key file read: which one, and its text */
+        @Volatile private var keyFile: Pair<String, String>? = null
+        private const val SMALL = 4L * 1024 * 1024
+        private const val FETCH_THREADS = 4
         private const val UPLOAD_PROGRESS_MIN = 1L * 1024 * 1024
         private val CANCEL_LOCK = Any()
         private val cancelled: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
