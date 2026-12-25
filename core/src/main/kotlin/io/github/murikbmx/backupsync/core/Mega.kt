@@ -2,6 +2,7 @@ package io.github.murikbmx.backupsync.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -31,7 +32,7 @@ class MegaException(val code: Int, message: String) : IOException(message)
  * MEGA encrypts everything on the client: the master key comes from the password, every file and
  * folder has its own AES key, wrapped with the master key.
  */
-class Mega(private var session: Session? = null) {
+class Mega(private var session: Session? = null, private val server: String = "https://g.api.mega.co.nz") {
 
     /** What a login gives; kept instead of the password */
     class Session(val sid: String, val masterKey: ByteArray, val user: String, val email: String) {
@@ -60,7 +61,7 @@ class Mega(private var session: Session? = null) {
         var delay = 250L
         repeat(8) {
             val sid = session?.sid
-            val url = "https://g.api.mega.co.nz/cs?id=${seq.getAndIncrement()}" + (if (sid != null) "&sid=$sid" else "")
+            val url = "$server/cs?id=${seq.getAndIncrement()}" + (if (sid != null) "&sid=$sid" else "")
             val conn = URL(url).openConnection() as HttpURLConnection
             try {
                 conn.requestMethod = "POST"
@@ -116,7 +117,7 @@ class Mega(private var session: Session? = null) {
         var current = sn
         var delay = 1_000L
         while (true) {
-            val text = request("https://g.api.mega.co.nz/sc?sn=$current&sid=$sid", post = true, readTimeout = 60_000)
+            val text = request("$server/sc?sn=$current&sid=$sid", post = true, readTimeout = 60_000)
             if (!text.startsWith("{")) {
                 val code = text.toIntOrNull() ?: -3
                 if (code == -3) { Thread.sleep(delay); delay = minOf(delay * 2, 60_000); continue }
@@ -217,10 +218,42 @@ class Mega(private var session: Session? = null) {
      * account; the names of the other files are not decrypted: with many of them that took minutes of the
      * processor on every sync.
      */
-    fun nodes(folder: String): List<Node> {
+    fun nodes(folder: String, cache: File? = null): List<Node> {
         val s = requireSession()
+        if (cache != null) unchanged(folder, cache, s)?.let { return it }
         val res = api(JSONObject().put("a", "f").put("c", 1).put("r", 1)) as JSONObject
-        return readNodes(res.getJSONArray("f"), s, folder)
+        val list = res.getJSONArray("f")
+        val nodes = readNodes(list, s, folder)
+        if (cache != null) runCatching { keep(cache, nodes, list, res.getString("sn"), s, folder) }.onFailure { cache.delete() }
+        return nodes
+    }
+
+    /**
+     * The listing kept in [cache], if the server says that nothing in the account changed since; null in any doubt
+     * (the full listing then decides). A listing of a big account is megabytes, this question a few bytes.
+     */
+    private fun unchanged(folder: String, cache: File, s: Session): List<Node>? = try {
+        val o = if (cache.isFile) JSONObject(cache.readText()) else null
+        if (o == null || o.getString("user") != s.user || o.getString("folder") != folder || !nothingSince(o.getString("sn"), s)) null
+        else readNodes(o.getJSONArray("f"), s, folder).takeIf { it.size == o.getInt("count") }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun nothingSince(sn: String, s: Session): Boolean {
+        val text = request("$server/sc?sn=$sn&sid=${s.sid}", post = true, readTimeout = 30_000)
+        // "w" is the address to wait at for news: there are none yet
+        return text.startsWith("{") && JSONObject(text).let { it.optString("w").isNotEmpty() && (it.optJSONArray("a")?.length() ?: 0) == 0 }
+    }
+
+    /** Keeps [nodes] as the server sent them: names and keys stay encrypted */
+    private fun keep(cache: File, nodes: List<Node>, list: JSONArray, sn: String, s: Session, folder: String) {
+        val handles = nodes.mapTo(HashSet()) { it.handle }
+        val kept = JSONArray()
+        for (i in 0 until list.length()) list.getJSONObject(i).let { if (it.getString("h") in handles) kept.put(it) }
+        val tmp = File(cache.path + ".tmp")
+        tmp.writeText(JSONObject().put("user", s.user).put("folder", folder).put("sn", sn).put("count", nodes.size).put("f", kept).toString())
+        if (!tmp.renameTo(cache)) { cache.delete(); tmp.delete() }
     }
 
     fun mkdir(parent: String, name: String): String {

@@ -562,4 +562,73 @@ class CoreTest {
         assertEquals(listOf("Docs/a.txt"), phoneRoot.walkTopDown().filter { it.isFile }.map { it.relativeTo(phoneRoot).path }.toList())
         assertEquals(0, phone.refresh(storage, ""))
     }
+
+    /** The whole account is listed again only when the server has news, or in any doubt */
+    @Test
+    fun megaListsAgainOnlyAfterChanges() {
+        val session = Mega.Session("sid", ByteArray(16) { 7 }, "me", "a@b.c")
+        val list = org.json.JSONArray().put(org.json.JSONObject().put("h", "root").put("t", 2)).put(org.json.JSONObject().put("h", "bin").put("t", 4))
+        fun add(h: String, parent: String, type: Int, name: String) {
+            val k = ByteArray(if (type == 0) 32 else 16) { (it + h.hashCode()).toByte() }
+            val attrs = Mega.encryptAttrs(org.json.JSONObject().put("n", name), if (type == 0) Mega.fileKey(k) else k)
+            list.put(org.json.JSONObject().put("h", h).put("p", parent).put("t", type).put("s", 5)
+                .put("a", Mega.b64(attrs)).put("k", "me:" + Mega.b64(Mega.aesEcb(session.masterKey, k, decrypt = false))))
+        }
+        add("top", "root", 1, "BackupSync")
+        add("other", "root", 0, "secret.txt")
+        add("f1", "top", 0, "one.txt")
+        var full = 0
+        var sn = 1
+        val asked = ArrayList<String>()
+        var news: (String) -> String = { if (it == "sn$sn") """{"w":"http://127.0.0.1/wait"}""" else """{"a":[{"a":"t"}],"sn":"sn$sn"}""" }
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        fun answer(path: String, text: (com.sun.net.httpserver.HttpExchange) -> String) = server.createContext(path) { x ->
+            x.requestBody.readBytes()
+            val b = text(x).toByteArray()
+            x.sendResponseHeaders(200, b.size.toLong())
+            x.responseBody.use { it.write(b) }
+        }
+        answer("/cs") { full++; org.json.JSONArray().put(org.json.JSONObject().put("f", list).put("sn", "sn$sn")).toString() }
+        answer("/sc") { x -> news(x.requestURI.query.substringAfter("sn=").substringBefore('&').also { asked += it }) }
+        server.start()
+        try {
+            val dir = tempDir()
+            // a new object each time, as in every sync of the phone
+            fun names() = MegaStorage(Mega(session, "http://127.0.0.1:${server.address.port}"), "a@b.c", dir).list().keys.sorted()
+            assertEquals(listOf("one.txt"), names())
+            assertEquals(1, full)
+            assertEquals(listOf("one.txt"), names())
+            assertEquals(1, full, "nothing changed: not listed again")
+            val kept = dir.listFiles()!!.single().readText()
+            assertTrue("one.txt" !in kept && "other" !in kept, "names stay encrypted, other files are not kept")
+            // added elsewhere
+            add("f2", "top", 0, "two.txt"); sn = 2
+            assertEquals(listOf("one.txt", "two.txt"), names())
+            assertEquals(2, full)
+            assertEquals(listOf("one.txt", "two.txt"), names())
+            assertEquals(2, full)
+            // deleted elsewhere
+            list.remove(list.length() - 1); sn = 3
+            assertEquals(listOf("one.txt"), names())
+            assertEquals(3, full)
+            // an old point, a busy server, an answer without a word: the full listing
+            for (odd in listOf("-15", "-3", "{}", """{"a":[],"sn":"x"}""", "")) {
+                val before = full
+                news = { odd }
+                assertEquals(listOf("one.txt"), names())
+                assertEquals(before + 1, full, "after '$odd'")
+            }
+            // a broken file
+            news = { """{"w":"http://127.0.0.1/wait"}""" }
+            dir.listFiles()!!.single().writeText("{half")
+            val before = full
+            assertEquals(listOf("one.txt"), names())
+            assertEquals(before + 1, full)
+            // changed from here: the kept listing goes
+            MegaStorage(Mega(session, "http://127.0.0.1:${server.address.port}"), "a@b.c", dir).apply { list() }.begin().delete("missing.txt")
+            assertEquals(0, dir.listFiles()!!.size)
+        } finally {
+            server.stop(0)
+        }
+    }
 }

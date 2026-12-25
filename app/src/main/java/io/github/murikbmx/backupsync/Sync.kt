@@ -141,11 +141,11 @@ object Sync {
 
     fun localFiles(): Map<String, File> = engine().localFiles()
 
-    private fun storage(prefs: Prefs): Storage {
+    private fun storage(context: Context, prefs: Prefs): Storage {
         if (!prefs.configured) throw GitHubException(str(R.string.no_repo))
         if (prefs.storage == "mega") {
             val session = Mega.Session.decode(prefs.megaSession)!!
-            return MegaStorage(Mega(session), session.email)
+            return MegaStorage(Mega(session), session.email, context.cacheDir)
         }
         return GitHubStorage(prefs.token, prefs.repo)
     }
@@ -175,7 +175,7 @@ object Sync {
                 if (!auto) SyncLog.add(str(R.string.folder_empty, FOLDER))
                 return 0
             }
-            val n = engine(context).upload(storage(prefs), prefs.password, "Backup from ${Build.MODEL}, ${now()}")
+            val n = engine(context).upload(storage(context, prefs), prefs.password, "Backup from ${Build.MODEL}, ${now()}")
             finish(prefs, "↑ ${now()}")
             return n
         } finally {
@@ -187,46 +187,46 @@ object Sync {
     fun refresh(context: Context, afterUpload: Boolean = false): Int {
         val prefs = Prefs(context)
         prepareFolder()
-        return engine(context).refresh(storage(prefs), prefs.password, afterUpload)
+        return engine(context).refresh(storage(context, prefs), prefs.password, afterUpload)
     }
 
     /** The backup path ("Windows/a.txt") of a placeholder or a downloaded file of a computer; null for others */
     fun cloudPath(file: File): String? = engine().cloudPath(file)
 
-    fun info(context: Context, path: String): SyncEngine.CloudFile? = engine(context).info(storage(Prefs(context)), path)
+    fun info(context: Context, path: String): SyncEngine.CloudFile? = engine(context).info(storage(context, Prefs(context)), path)
 
     /** Downloads a file of a computer in place of its placeholder */
     fun fetch(context: Context, path: String): File {
         val prefs = Prefs(context)
         SyncLog.setBusy(str(R.string.downloading))
         try {
-            return engine(context).fetch(storage(prefs), prefs.password, path)
+            return engine(context).fetch(storage(context, prefs), prefs.password, path)
         } finally {
             SyncLog.setBusy(null)
         }
     }
 
-    fun freeUp(context: Context, path: String) = engine(context).freeUp(storage(Prefs(context)), path)
+    fun freeUp(context: Context, path: String) = engine(context).freeUp(storage(context, Prefs(context)), path)
 
     /** Deletes a file of a computer from the storage and from the phone */
     fun delete(context: Context, path: String) =
-        engine(context).delete(storage(Prefs(context)), path, "Deleted on ${Build.MODEL}: $path")
+        engine(context).delete(storage(context, Prefs(context)), path, "Deleted on ${Build.MODEL}: $path")
 
     /** What is in the trash of the storage, the newest first */
-    fun trash(context: Context): List<SyncEngine.TrashItem> = engine(context).trash(storage(Prefs(context)))
+    fun trash(context: Context): List<SyncEngine.TrashItem> = engine(context).trash(storage(context, Prefs(context)))
 
     /** Puts files of the trash back where they were (they show on the Cloud screen) */
     fun restore(context: Context, ids: Collection<String>): Int {
         val prefs = Prefs(context)
-        return engine(context).restore(storage(prefs), prefs.password, ids, "Restored on ${Build.MODEL}")
+        return engine(context).restore(storage(context, prefs), prefs.password, ids, "Restored on ${Build.MODEL}")
     }
 
     /** Deletes files of the trash for good; all of it if [ids] is null */
     fun purge(context: Context, ids: Collection<String>?): Int =
-        engine(context).purge(storage(Prefs(context)), ids, "Trash emptied on ${Build.MODEL}")
+        engine(context).purge(storage(context, Prefs(context)), ids, "Trash emptied on ${Build.MODEL}")
 
     /** Everything in the storage, for the Cloud screen */
-    fun index(context: Context): SyncEngine.CloudIndex = engine(context).index(storage(Prefs(context)))
+    fun index(context: Context): SyncEngine.CloudIndex = engine(context).index(storage(context, Prefs(context)))
 
     /** Downloads every file of a folder that is only in the storage */
     fun fetchFolder(context: Context, path: String): Int {
@@ -234,27 +234,27 @@ object Sync {
         SyncLog.setBusy(str(R.string.downloading))
         try {
             prepareFolder()
-            return engine(context).fetchFolder(storage(prefs), prefs.password, path)
+            return engine(context).fetchFolder(storage(context, prefs), prefs.password, path)
         } finally {
             SyncLog.setBusy(null)
         }
     }
 
-    fun freeUpFolder(context: Context, path: String): Pair<Int, Int> = engine(context).freeUpFolder(storage(Prefs(context)), path)
+    fun freeUpFolder(context: Context, path: String): Pair<Int, Int> = engine(context).freeUpFolder(storage(context, Prefs(context)), path)
 
     /** Deletes a folder with everything in it from the storage and from the phone */
     fun deleteFolder(context: Context, path: String) =
-        engine(context).deleteFolder(storage(Prefs(context)), path, "Deleted on ${Build.MODEL}: $path/")
+        engine(context).deleteFolder(storage(context, Prefs(context)), path, "Deleted on ${Build.MODEL}: $path/")
 
     /** Moves or renames a file or folder in the storage (and on the phone if it has it) */
     fun move(context: Context, from: String, to: String) =
-        engine(context).move(storage(Prefs(context)), from, to, "Moved on ${Build.MODEL}: $from -> $to")
+        engine(context).move(storage(context, Prefs(context)), from, to, "Moved on ${Build.MODEL}: $from -> $to")
 
     fun createFolder(context: Context, path: String) =
-        engine(context).createFolder(storage(Prefs(context)), path, "Folder on ${Build.MODEL}: $path")
+        engine(context).createFolder(storage(context, Prefs(context)), path, "Folder on ${Build.MODEL}: $path")
 
     /** True if the repo holds encrypted files: importing needs the password */
-    fun isEncrypted(context: Context): Boolean = engine(context).isEncrypted(storage(Prefs(context)))
+    fun isEncrypted(context: Context): Boolean = engine(context).isEncrypted(storage(context, Prefs(context)))
 
     /** Downloads files missing or different on the phone. Returns the number downloaded. */
     fun download(context: Context, password: String?, platforms: Set<String>): Int {
@@ -262,7 +262,7 @@ object Sync {
         SyncLog.setBusy(str(R.string.importing))
         try {
             prepareFolder()
-            val n = engine(context).download(storage(prefs), password, platforms)
+            val n = engine(context).download(storage(context, prefs), password, platforms)
             finish(prefs, "↓ ${now()}")
             return n
         } finally {

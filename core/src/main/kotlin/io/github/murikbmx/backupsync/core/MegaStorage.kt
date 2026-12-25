@@ -1,5 +1,6 @@
 package io.github.murikbmx.backupsync.core
 
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.DigestInputStream
@@ -10,8 +11,11 @@ import java.security.MessageDigest
  * in the (encrypted) attributes of each file, so changes are found without downloading.
  * A replaced file goes to the rubbish bin, where MEGA keeps it for 30 days.
  */
-class MegaStorage(private val mega: Mega, email: String) : Storage {
+class MegaStorage(private val mega: Mega, email: String, cacheDir: File? = null) : Storage {
     override val stateName = "state-mega-" + email.trim().lowercase().replace(Regex("[^a-z0-9._-]"), "_")
+
+    /** The last listing, for as long as nothing changes in the account; no [cacheDir]: a full one every time */
+    private val cache = cacheDir?.let { File(it, stateName.replaceFirst("state-", "list-") + ".json") }
 
     private var nodes: List<Mega.Node> = emptyList()
     private val folders = HashMap<String, String>() // path ("" = backup root) -> handle
@@ -19,7 +23,7 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
     private var rubbish = ""
 
     private fun load(known: List<Mega.Node>? = null) {
-        nodes = known ?: mega.nodes(FOLDER)
+        nodes = known ?: mega.nodes(FOLDER, cache)
         folders.clear()
         files.clear()
         val root = nodes.first { it.type == 2 }.handle
@@ -80,6 +84,7 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
         private fun change() {
             changed = true
             last = null
+            cache?.delete()
         }
 
         override fun put(path: String, size: Long, data: InputStream): String {
