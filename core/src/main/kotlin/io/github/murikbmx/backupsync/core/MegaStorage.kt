@@ -19,7 +19,7 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
     private var rubbish = ""
 
     private fun load(known: List<Mega.Node>? = null) {
-        nodes = known ?: mega.nodes()
+        nodes = known ?: mega.nodes(FOLDER)
         folders.clear()
         files.clear()
         val root = nodes.first { it.type == 2 }.handle
@@ -75,8 +75,15 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
     }
 
     override fun begin(): Storage.Batch = object : Storage.Batch {
-        override fun put(path: String, size: Long, data: InputStream): String {
+        private var changed = false
+
+        private fun change() {
+            changed = true
             last = null
+        }
+
+        override fun put(path: String, size: Long, data: InputStream): String {
+            change()
             if (folders.isEmpty()) load()
             val old = files[path]
             val parent = folder(path.substringBeforeLast('/', ""))
@@ -94,13 +101,13 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
         }
 
         override fun delete(path: String) {
-            last = null
+            change()
             val old = files[path] ?: return
             if (rubbish.isNotEmpty()) mega.trash(old.handle, rubbish)
         }
 
         override fun move(from: String, to: String, file: Storage.Remote) {
-            last = null
+            change()
             if (folders.isEmpty()) load()
             val node = files.values.firstOrNull { it.handle == file.id } ?: throw MegaException(-9, t("mega_error", -9))
             val name = to.substringAfterLast('/')
@@ -111,20 +118,21 @@ class MegaStorage(private val mega: Mega, email: String) : Storage {
         }
 
         override fun deleteFolder(path: String) {
-            last = null
+            change()
             val handle = folders[path] ?: return
             if (rubbish.isNotEmpty()) mega.trash(handle, rubbish)
             folders.keys.removeAll { it == path || it.startsWith("$path/") }
         }
 
-        override fun commit(message: String) { last = null } // every change is applied right away
+        // every change is applied right away; without any, the listing still holds
+        override fun commit(message: String) { if (changed) last = null }
     }
 
     companion object {
         const val FOLDER = "BackupSync"
         private const val HASH_ATTR = "bsh"
 
-        /** The last full listing of the account: getting it takes a while when there are many files */
+        /** The last listing: the server sends the whole account, which takes a while when there are many files */
         private class Listing(val account: String, val time: Long, val nodes: List<Mega.Node>)
         private const val RECENT_NS = 60_000_000_000L
         @Volatile private var last: Listing? = null

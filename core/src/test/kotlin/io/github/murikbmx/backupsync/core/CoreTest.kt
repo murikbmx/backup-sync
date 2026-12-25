@@ -510,4 +510,33 @@ class CoreTest {
             assertEquals(0, pc.upload(storage, password, "test"), "nothing left to send")
         }
     }
+
+    /** Only the backup folder is opened, whatever else the account holds, in the order of the server */
+    @Test
+    fun megaListsOnlyTheBackupFolder() {
+        val s = Mega.Session("sid", ByteArray(16) { 7 }, "me", "a@b.c")
+        val list = org.json.JSONArray()
+        fun add(h: String, parent: String, type: Int, name: String, user: String = "me") {
+            val k = ByteArray(if (type == 0) 32 else 16) { (it * 3 + h.hashCode()).toByte() }
+            val attrs = Mega.encryptAttrs(org.json.JSONObject().put("n", name), if (type == 0) Mega.fileKey(k) else k)
+            list.put(org.json.JSONObject().put("h", h).put("p", parent).put("t", type).put("s", 5)
+                .put("a", Mega.b64(attrs)).put("k", user + ":" + Mega.b64(Mega.aesEcb(s.masterKey, k, decrypt = false))))
+        }
+        // children before their folder, and the roots in the middle
+        add("f1", "d1", 0, "one.txt")
+        add("d1", "top", 1, "Docs")
+        list.put(org.json.JSONObject().put("h", "root").put("t", 2)).put(org.json.JSONObject().put("h", "bin").put("t", 4))
+        add("other", "root", 1, "Photos")
+        add("x", "other", 0, "x.jpg")
+        add("nested", "other", 1, "BackupSync")
+        add("y", "nested", 0, "y.jpg")
+        add("top", "root", 1, "BackupSync")
+        add("f2", "top", 0, "two.txt")
+        add("f3", "top", 0, "two.txt")
+        add("alien", "top", 0, "alien.txt", user = "someone")
+        val nodes = Mega.readNodes(list, s, "BackupSync")
+        assertEquals(listOf("f1", "d1", "root", "bin", "top", "f2", "f3"), nodes.map { it.handle })
+        assertEquals(listOf("one.txt", "Docs", "", "", "BackupSync", "two.txt", "two.txt"), nodes.map { it.name })
+        assertEquals(listOf("root", "bin"), Mega.readNodes(list, s, "Missing").map { it.handle })
+    }
 }

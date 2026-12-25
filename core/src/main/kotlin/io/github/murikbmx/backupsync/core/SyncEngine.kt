@@ -413,10 +413,10 @@ class SyncEngine(
      * A file that fails (a name this system does not allow, a download error) is skipped, not the rest.
      * Returns the number of files that changed on the device.
      */
-    fun refresh(storage: Storage, password: String): Int = synchronized(LOCK) {
+    fun refresh(storage: Storage, password: String, afterUpload: Boolean = false): Int = synchronized(LOCK) {
         prepare()
         forgetFetched()
-        val remote = storage.list()
+        val remote = if (afterUpload) storage.recent() else storage.list()
         val cloud = cloudFiles(remote)
         val state = State(stateDir, storage.stateName)
         var key: Crypto.Key? = null

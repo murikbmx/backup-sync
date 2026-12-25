@@ -184,10 +184,10 @@ object Sync {
     }
 
     /** Placeholders for the computers' files, updates of downloaded ones. Returns the number of changes. */
-    fun refresh(context: Context): Int {
+    fun refresh(context: Context, afterUpload: Boolean = false): Int {
         val prefs = Prefs(context)
         prepareFolder()
-        return engine(context).refresh(storage(prefs), prefs.password)
+        return engine(context).refresh(storage(prefs), prefs.password, afterUpload)
     }
 
     /** The backup path ("Windows/a.txt") of a placeholder or a downloaded file of a computer; null for others */

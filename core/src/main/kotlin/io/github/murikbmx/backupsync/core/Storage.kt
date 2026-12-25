@@ -17,7 +17,7 @@ interface Storage {
 
     /**
      * [list], or one of the last minute if there is one: enough to find a file to download.
-     * Not for deciding what to send or delete.
+     * Not for deciding what to send or delete, unless the listing was made by the same sync.
      */
     fun recent(): Map<String, Remote> = list()
 

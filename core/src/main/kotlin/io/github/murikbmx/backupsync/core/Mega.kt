@@ -212,33 +212,15 @@ class Mega(private var session: Session? = null) {
 
     // -------------------- nodes --------------------
 
-    fun nodes(): List<Node> {
+    /**
+     * The roots of the account, its top folder named [folder] and everything in it. The server lists the whole
+     * account; the names of the other files are not decrypted: with many of them that took minutes of the
+     * processor on every sync.
+     */
+    fun nodes(folder: String): List<Node> {
         val s = requireSession()
         val res = api(JSONObject().put("a", "f").put("c", 1).put("r", 1)) as JSONObject
-        val list = res.getJSONArray("f")
-        val out = ArrayList<Node>()
-        for (i in 0 until list.length()) {
-            val o = list.getJSONObject(i)
-            val type = o.getInt("t")
-            if (type >= 2) {
-                out += Node(o.getString("h"), "", type, "", null, 0, JSONObject())
-                continue
-            }
-            val key = nodeKey(o.optString("k"), s) ?: continue // shared from others: not ours
-            val fileKey = if (type == 0) fileKey(key) else key
-            val attrs = runCatching { decryptAttrs(unb64(o.getString("a")), fileKey) }.getOrNull() ?: continue
-            out += Node(o.getString("h"), o.optString("p"), type, attrs.optString("n"), key, o.optLong("s"), attrs)
-        }
-        return out
-    }
-
-    private fun nodeKey(k: String, s: Session): ByteArray? {
-        if (k.isEmpty()) return null
-        val part = k.split('/').map { it.split(':', limit = 2) }.firstOrNull { it.size == 2 && it[0] == s.user }
-            ?: return null
-        val enc = runCatching { unb64(part[1]) }.getOrNull() ?: return null
-        if (enc.size != 16 && enc.size != 32) return null
-        return aesEcb(s.masterKey, enc, decrypt = true)
+        return readNodes(res.getJSONArray("f"), s, folder)
     }
 
     fun mkdir(parent: String, name: String): String {
@@ -550,7 +532,7 @@ class Mega(private var session: Session? = null) {
         fun fileKey(k: ByteArray): ByteArray =
             if (k.size < 32) k else ByteArray(16) { (k[it].toInt() xor k[it + 16].toInt()).toByte() }
 
-        private fun encryptAttrs(attrs: JSONObject, key: ByteArray): ByteArray {
+        internal fun encryptAttrs(attrs: JSONObject, key: ByteArray): ByteArray {
             var b = ("MEGA" + attrs.toString()).toByteArray()
             if (b.size % 16 != 0) b += ByteArray(16 - b.size % 16)
             val c = Cipher.getInstance("AES/CBC/NoPadding")
@@ -558,8 +540,58 @@ class Mega(private var session: Session? = null) {
             return c.doFinal(b)
         }
 
-        private fun decryptAttrs(data: ByteArray, key: ByteArray): JSONObject? {
-            val c = Cipher.getInstance("AES/CBC/NoPadding")
+        internal fun readNodes(list: JSONArray, s: Session, folder: String): List<Node> {
+            // one cipher of each kind for all of them: getting one is slower than what it does here
+            val master = Cipher.getInstance("AES/ECB/NoPadding").apply { init(Cipher.DECRYPT_MODE, SecretKeySpec(s.masterKey, "AES")) }
+            val cbc = Cipher.getInstance("AES/CBC/NoPadding")
+            val children = HashMap<String, ArrayList<Int>>()
+            val found = arrayOfNulls<Node>(list.length())
+            var root: String? = null
+            for (i in 0 until list.length()) {
+                val o = list.getJSONObject(i)
+                val type = o.getInt("t")
+                if (type >= 2) {
+                    found[i] = Node(o.getString("h"), "", type, "", null, 0, JSONObject())
+                    if (type == 2 && root == null) root = o.getString("h")
+                } else children.getOrPut(o.optString("p")) { ArrayList() } += i
+            }
+            fun open(i: Int): Node? {
+                val o = list.getJSONObject(i)
+                val key = nodeKey(o.optString("k"), s, master) ?: return null // shared from others: not ours
+                val attrs = runCatching {
+                    decryptAttrs(unb64(o.getString("a")), if (o.getInt("t") == 0) fileKey(key) else key, cbc)
+                }.getOrNull() ?: return null
+                return Node(o.getString("h"), o.optString("p"), o.getInt("t"), attrs.optString("n"), key, o.optLong("s"), attrs)
+            }
+            val folders = ArrayDeque<String>()
+            for (i in children[root].orEmpty()) {
+                if (list.getJSONObject(i).getInt("t") != 1) continue
+                val n = open(i) ?: continue
+                if (n.name != folder) continue
+                found[i] = n
+                folders += n.handle
+                break
+            }
+            while (folders.isNotEmpty()) {
+                for (i in children[folders.removeFirst()].orEmpty()) {
+                    val n = open(i) ?: continue
+                    found[i] = n
+                    if (n.type == 1) folders += n.handle
+                }
+            }
+            return found.filterNotNull() // in the order of the server: the last one of a name is the newest
+        }
+
+        private fun nodeKey(k: String, s: Session, master: Cipher): ByteArray? {
+            if (k.isEmpty()) return null
+            val part = k.split('/').map { it.split(':', limit = 2) }.firstOrNull { it.size == 2 && it[0] == s.user }
+                ?: return null
+            val enc = runCatching { unb64(part[1]) }.getOrNull() ?: return null
+            if (enc.size != 16 && enc.size != 32) return null
+            return master.doFinal(enc)
+        }
+
+        private fun decryptAttrs(data: ByteArray, key: ByteArray, c: Cipher): JSONObject? {
             c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(ByteArray(16)))
             val text = c.doFinal(data).decodeToString().trimEnd('\u0000')
             if (!text.startsWith("MEGA{")) return null

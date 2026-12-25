@@ -23,7 +23,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : Worker(context, p
         try {
             synchronized(Sync.lock) {
                 val up = Sync.upload(context)
-                val down = Sync.refresh(context)
+                val down = Sync.refresh(context, afterUpload = true)
                 if (up > 0) SyncLog.add(str(R.string.auto_uploaded, up))
                 if (up + down > 0) SyncLog.changed()
             }
