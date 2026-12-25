@@ -539,4 +539,27 @@ class CoreTest {
         assertEquals(listOf("one.txt", "Docs", "", "", "BackupSync", "two.txt", "two.txt"), nodes.map { it.name })
         assertEquals(listOf("root", "bin"), Mega.readNodes(list, s, "Missing").map { it.handle })
     }
+
+    /** The phone: a file it has follows the cloud, the ones it does not have leave no trace */
+    @Test
+    fun withoutPlaceholdersOnlyFilesHereAreUpdated() {
+        val storage = MemoryStorage()
+        val pcRoot = tempDir()
+        val pc = SyncEngine(pcRoot, "Linux", tempDir()) {}
+        val phoneRoot = tempDir()
+        val phone = SyncEngine(phoneRoot, "Android", tempDir()) {}.apply { placeholders = false }
+        pc.prepare()
+        File(pcRoot, "Docs").mkdirs()
+        File(pcRoot, "Docs/a.txt").writeText("one")
+        File(pcRoot, "Docs/b.txt").writeText("other")
+        pc.upload(storage, "", "test")
+        phone.prepare()
+        phone.fetch(storage, "", "Docs/a.txt")
+        File(pcRoot, "Docs/a.txt").writeText("two")
+        pc.upload(storage, "", "test")
+        assertEquals(1, phone.refresh(storage, "", afterUpload = true))
+        assertEquals("two", File(phoneRoot, "Docs/a.txt").readText())
+        assertEquals(listOf("Docs/a.txt"), phoneRoot.walkTopDown().filter { it.isFile }.map { it.relativeTo(phoneRoot).path }.toList())
+        assertEquals(0, phone.refresh(storage, ""))
+    }
 }

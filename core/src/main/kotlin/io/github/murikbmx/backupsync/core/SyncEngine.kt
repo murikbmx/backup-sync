@@ -424,16 +424,21 @@ class SyncEngine(
         var n = dropDeletedThere(remote, state)
         // folders that are empty in the storage
         for (marker in remote.keys) {
+            if (!placeholders) break // the phone shows folders in the app
             if (!marker.endsWith("/$KEEP") || marker.startsWith(".") || badName(marker) != null) continue
             val folder = File(root, marker.removeSuffix("/$KEEP"))
             if (folder.exists() || !folder.canonicalPath.startsWith(rootPath)) continue
-            if (!placeholders) continue // the phone shows folders in the app
             if (folder.mkdirs()) {
                 state.put(marker, EMPTY_SHA, remote.getValue(marker).sha, marker)
                 n++
             }
         }
+        // without placeholders only the files that are here matter: the folder is read once, instead of asking the
+        // system about every file of the cloud (on the phone that took minutes with many of them)
+        val here = if (placeholders) null else
+            root.walkTopDown().filter { it.isFile }.mapTo(HashSet()) { it.relativeTo(root).invariantSeparatorsPath }
         for ((path, cf) in cloud) {
+            if (here != null && path !in here) continue
             if (justFetched(path)) continue
             val bad = badName(path)
             if (bad != null) {
